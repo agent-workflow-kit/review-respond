@@ -62,6 +62,7 @@ from tests.test_job import (
     artifact_file,
     fork_agent,
     good_artifact,
+    script_cleanup_fallbacks,
     script_show,
     script_throwaway,
     show_after,
@@ -214,6 +215,7 @@ def next_round(
     root.chmod(0o700)
     state = Path(world.env["XDG_STATE_HOME"]) / "review-respond"
     sc = Scene(world, config, started, root, state)
+    script_cleanup_fallbacks(world.fakes, started)
     sc.before = len(world.fakes.calls())
     return sc
 
