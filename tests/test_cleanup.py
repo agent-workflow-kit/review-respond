@@ -637,3 +637,27 @@ def test_an_undeletable_file_is_a_warning_not_a_failure(
     (store.source.path / "prompts" / "rd-aaaaaaaa.md").mkdir()
     global_run(store, cleaner)
     assert ("temp_file_left", "prompts/rd-aaaaaaaa.md") in warnings(store)
+
+
+def test_a_wtctl_that_cannot_be_run_decides_nothing(
+    env: Env, store: Store, cleaner: Cleanup, fakes: Fakes
+) -> None:
+    from review_respond.gateway import GatewayError
+
+    ended(env, "failed")
+
+    class Missing:
+        def show(self, *_a: Any, **_k: Any) -> None:
+            raise GatewayError("wtctl is not installed")
+
+        remove = list = show
+
+    cleaner.wtctl = Missing()  # type: ignore[assignment]
+    assert env.lease is not None
+    assert cleaner.run_pr(env.lease, env.pr).failed == [WT1]
+    assert rows(store) == {WT1: ("pending", 1)}
+    held = store.try_acquire(pass_lease_key(), heartbeat=None)
+    assert held is not None
+    cleaner.run_global(held)
+    held.release()
+    assert ("throwaway_list_failed", None) in warnings(store)

@@ -15,8 +15,8 @@ Seams owned by later issues:
   and resolves held jobs of escalated rounds (`finalizer.py`). The rounds of closed or merged PRs
   are stopped first, by the same function as `stop` (`stop.py`, actor `auto:review-respond`,
   `cancel_reason: pr_closed`) under the PR's lease taken without waiting; TODO(#37):
-  `post-attention` `pr_closed`. TODO(#29): expiry and the `remote_moved` comparison; TODO(#26):
-  the cleanup of throwaways.
+  `post-attention` `pr_closed`. TODO(#29): expiry and the `remote_moved` comparison. The cleanup
+  (`cleanup.py`: throwaway removal, fork marks, unknown throwaways, temp files) runs last.
 - Before the due rule, a PR with eligible comments and no round or record in progress gets
   `lineage.resolve_base` (agent-spawn `show`/`list`, wtctl `show`): it stores `prs.base_agent` and
   the `agent_busy` observation the rule reads. When agent-spawn cannot be read the PR reports
@@ -39,6 +39,7 @@ from typing import Any
 
 from . import due, lineage, prstate, rounds
 from .audit import format_ts
+from .cleanup import Cleanup
 from .config import Config
 from .detect import Detection, HostResult, StoredPr, get_pr
 from .errors import EXIT_FAILED, EXIT_OK, CliError
@@ -341,8 +342,8 @@ class _Pass:
     def housekeeping(self, only: str | None = None) -> None:
         """Reconcile queued rounds, finalize running rounds whose job is gone and resolve held
         jobs of escalated rounds, after stopping the rounds of closed PRs. TODO(#29): end expired
-        and closed records and compare the head of a record's PR (`remote_moved`); TODO(#26): the
-        cleanup of throwaways and forks. A failure of one round is logged and does not stop the
+        and closed records and compare the head of a record's PR (`remote_moved`). Then the cleanup
+        (``_cleanup``). A failure of one round is logged and does not stop the
         others."""
         fin = Finalizer(self.ctx, self.settings, self.store, placement=self.placement)
         conn = self.store.conn
@@ -369,6 +370,24 @@ class _Pass:
             self._guard(round_id, lambda rid=round_id: fin.finalize(rid))
         self._guard("jobs", lambda: fin.resolve_held_jobs(only))
         self._guard("bases", lambda: self._reset_lost_bases(only))
+        self._cleanup(only)
+
+    def _cleanup(self, only: str | None) -> None:
+        """The cleanup rule (docs/interface.md: Cleanup): each PR with work under its own lease
+        taken without waiting (a held lease is left for the next pass), then, in a full pass, the
+        unknown throwaways and the temp files of ended rounds."""
+        cleaner = Cleanup(self.store, self.wtctl, self.ctx.log)
+        for pr in cleaner.prs_with_work(only):
+            self.lease.renew()
+            self._guard(f"cleanup:{pr}", lambda p=pr: self._cleanup_pr(cleaner, p))
+        if only is None:
+            self.lease.renew()
+            self._guard("cleanup:state", lambda: cleaner.run_global(self.lease))
+
+    def _cleanup_pr(self, cleaner: Cleanup, pr: str) -> None:
+        with self.scope(pr) as free:
+            if free:
+                cleaner.run_pr(self.leases[pr], pr)
 
     def _sweep_closed(self, only: str | None) -> None:
         """Stop the queued and running rounds of closed or merged PRs (``cancel_reason:

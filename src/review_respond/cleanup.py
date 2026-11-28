@@ -118,6 +118,24 @@ class Cleanup:
     def _now(self) -> float:
         return float(self.store.clock.now().timestamp())
 
+    def prs_with_work(self, only: str | None = None) -> list[str]:
+        """The PRs a pass has to run ``run_pr`` for: a terminal round whose throwaway is not
+        finished, a fork of a terminal round still in state ``round``, or a closed PR whose base
+        is one of our forks. Rows only; nothing is asked of a sibling."""
+        found = self.store.conn.execute(
+            "SELECT DISTINCT pr FROM ("
+            " SELECT r.pr AS pr FROM rounds r"
+            f"  WHERE r.state IN ({_TERMINAL_SQL}) AND r.throwaway_id IS NOT NULL"
+            "   AND NOT EXISTS (SELECT 1 FROM throwaway_cleanups c"
+            "                   WHERE c.throwaway_id = r.throwaway_id AND c.state != 'pending')"
+            " UNION SELECT f.pr FROM forks f JOIN rounds r ON r.id = f.round"
+            f"  WHERE f.state = 'round' AND r.state IN ({_TERMINAL_SQL})"
+            " UNION SELECT p.pr FROM prs p JOIN forks f ON f.agent_id = p.base_agent"
+            "  AND f.pr = p.pr AND f.state = 'base' WHERE p.host_state != 'open'"
+            ") ORDER BY pr"
+        ).fetchall()
+        return [r[0] for r in found if only is None or r[0] == only]
+
     # -- one PR --------------------------------------------------------------------------------
 
     def run_pr(self, lease: Lease, pr: str) -> Report:
