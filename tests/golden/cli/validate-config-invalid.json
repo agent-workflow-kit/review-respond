@@ -17,6 +17,17 @@
     },
     {
       "code": null,
+      "name": "sandbox",
+      "ok": true
+    },
+    {
+      "code": null,
+      "name": "cron_path",
+      "ok": true,
+      "skipped": true
+    },
+    {
+      "code": null,
       "name": "credentials",
       "ok": true,
       "skipped": true

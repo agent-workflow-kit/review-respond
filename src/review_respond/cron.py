@@ -42,7 +42,6 @@ from .deps import require, safe_path
 from .errors import CliError
 from .gateway import CRONTAB_TABLE_CAP, Gateway, GatewayError, Result, SpawnError
 from .output import Context, Outcome
-from .validate import child_env
 
 EVERY: Final = "5m"
 SCHEDULE: Final = "*/5 * * * *"
@@ -361,6 +360,8 @@ def _text(lines: Sequence[bytes | str]) -> list[str]:
 
 
 def _gateway(config: Config) -> Gateway:
+    from .validate import child_env  # validate imports this module: import it late
+
     tokens = {c.token_env for c in config.hosts.values() if c.token_env}
     return Gateway(child_env(dict(os.environ), tokens))
 

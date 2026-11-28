@@ -4,9 +4,13 @@ Never prompts, never sends anything, never runs a ``token_command`` and never pr
 or the value of a token variable. It does not open the state: the ``state`` check looks at the
 directory read-only and creates nothing.
 
-TODO(#38): the `sandbox` probe (``claude-session kinds --kind respond --json``) and the
-`cron_path` check (skipped when no managed block is installed) are added to ``run_checks`` by #38;
-the schema already names both.
+The ``sandbox`` check asks ``claude-session kinds --kind respond --json`` whether the sandbox works
+(it runs nothing inside the sandbox). The ``cron_path`` check reads the crontab with ``crontab -l``
+and never writes it.
+
+TODO(#27): the deeper sandbox probe (a ``Grep`` or ``Glob`` outside the throwaway is refused, and
+``git diff`` and ``git show`` cannot run an external program or write a file) needs a run inside
+the sandbox, which ``kinds`` cannot do; it belongs to the hardened git work and the ``live`` suite.
 """
 
 from __future__ import annotations
@@ -19,10 +23,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
+from . import cron
 from .config import Config, ConfigError, ConfigWarning, load_config
 from .deps import ALWAYS_REQUIRED, DEPENDENCIES, DepStatus, probe, safe_path
 from .errors import EXIT_FAILED, EXIT_OK, CliError
-from .gateway import Gateway
+from .gateway import Gateway, GatewayError
 from .output import Context, Outcome, sanitize_line
 from .store import open_state_dir, state_dir_path
 
@@ -114,6 +119,78 @@ def _check_dependencies(gateway: Gateway, config: Config | None) -> tuple[_Check
     return check, statuses
 
 
+_PROBLEMS_SHOWN = 5
+_PROBLEM_CHARS = 200
+
+
+def _check_sandbox(gateway: Gateway, config: Config | None, statuses: list[DepStatus]) -> _Check:
+    """The sandbox works for the ``respond`` kind, as ``claude-session kinds`` reports it.
+
+    Skipped when the sandbox is not required (``preferred`` and ``off`` run without it, with the
+    ``sandbox_weakened`` warning) and when claude-session itself is unusable (the dependency check
+    reports that). With no readable config the default (``required``) applies.
+    """
+    check = _Check("sandbox")
+    if config is not None and config.sandbox != "required":
+        check.skipped = True
+        return check
+    session = next((s for s in statuses if s.tool == "claude-session"), None)
+    if session is None or not session.ok:
+        check.skipped = True
+        return check
+    try:
+        result = gateway.claude_session.kinds("respond")
+    except GatewayError:
+        check.fail("sandbox_probe_failed", "claude-session kinds could not be run")
+        return check
+    document = result.json if result.ok else None
+    kinds = document.get("kinds") if isinstance(document, dict) else None
+    found: dict[str, Any] | None = None
+    if isinstance(kinds, list):
+        for item in kinds:  # pyright: ignore[reportUnknownVariableType]
+            if isinstance(item, dict) and item.get("name") == "respond":  # pyright: ignore[reportUnknownMemberType]
+                found = item  # pyright: ignore[reportUnknownVariableType]
+                break
+    if found is None or found.get("fallback") is not False:
+        check.fail(
+            "sandbox_probe_failed",
+            "claude-session kinds did not describe the respond kind "
+            f"(exit {result.returncode}); upgrade or reinstall claude-session",
+        )
+        return check
+    if found.get("sandbox_available") is not True:
+        raw = found.get("sandbox_problems")
+        problems = [p for p in raw if isinstance(p, str)] if isinstance(raw, list) else []  # pyright: ignore[reportUnknownVariableType]
+        shown = [p[:_PROBLEM_CHARS] for p in problems[:_PROBLEMS_SHOWN]]
+        check.fail("sandbox_unavailable", "the sandbox is not available for the respond kind")
+        check.lines.extend(shown)
+        if len(problems) > len(shown):
+            check.lines.append(f"and {len(problems) - len(shown)} more")
+    return check
+
+
+def _check_cron_path(gateway: Gateway, environ: Mapping[str, str]) -> _Check:
+    """Every directory of the installed block's ``PATH`` exists and the programs ``check`` runs
+    are in them. Skipped (ok) when there is no block, or no crontab can be read: nothing is
+    installed that could be wrong."""
+    check = _Check("cron_path")
+    try:
+        table = cron.read_table(gateway)
+    except CliError:
+        table = None
+    try:
+        block = cron.block_of(table)
+    except cron.MalformedCrontab as exc:
+        check.fail("cron_block_malformed", str(exc))
+        return check
+    if block is None:
+        check.skipped = True
+        return check
+    for problem in cron.path_problems(block, environ):
+        check.fail("cron_path_invalid", problem)
+    return check
+
+
 def _check_credentials(config: Config | None, environ: Mapping[str, str]) -> _Check:
     """``token_env`` is set and non-empty; ``token_command``'s first element resolves."""
     check = _Check("credentials")
@@ -144,11 +221,13 @@ def run_checks(
     token_envs = {c.token_env for c in config.hosts.values() if c.token_env} if config else set()
     gateway = Gateway(child_env(environ, token_envs))
     dep_check, statuses = _check_dependencies(gateway, config)
+    sandbox = _check_sandbox(gateway, config, statuses)
+    cron_path = _check_cron_path(gateway, environ)
     credentials = _check_credentials(config, environ)
     warnings = [w.code for w in config_warnings]
     warnings += [f"{s.tool.replace('-', '_')}_version_unreadable" for s in statuses if s.unreadable]
     unique = list(dict.fromkeys(warnings))
-    return [config_check, state_check, dep_check, credentials], statuses, unique
+    return [config_check, state_check, dep_check, sandbox, cron_path, credentials], statuses, unique
 
 
 def _human(checks: list[_Check], statuses: list[DepStatus], warnings: list[str]) -> str:
