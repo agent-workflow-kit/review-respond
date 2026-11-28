@@ -764,11 +764,19 @@ class Wtctl(_Tool):
             ["remove", _arg(selector, "selector"), "--yes", *_actor_flags(actor, ()), "--json"]
         )
 
-    def list(self, *, repo: str | None = None, labels: Sequence[tuple[str, str]] = ()) -> Result:
+    def list(
+        self,
+        *,
+        repo: str | None = None,
+        labels: Sequence[tuple[str, str]] = (),
+        throwaways: bool = False,
+    ) -> Result:
         args = ["list"]
+        if throwaways:
+            args.append("--throwaways")
         if repo is not None:
             args += ["--repo", _arg(repo, "repo")]
-        return self._run([*args, *_labels(labels), "--json"])
+        return self._run([*args, *_labels(labels), "--json"], max_output=WTCTL_OUTPUT_CAP)
 
     def show(self, selector: str) -> Result:
         return self._run(["show", _arg(selector, "selector"), "--json"])
