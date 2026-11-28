@@ -9,9 +9,9 @@ Rules while active:
 - an executable is resolved (PATH-relative names too, then symlinks) and must lie under an allowed
   directory (the fakes, the interpreter and its prefixes, the test's private root, the standard
   system directories); its resolved name must not be a sibling program (forgectl, agent-spawn,
-  pr-comment, wtctl, jobsctl, claude-session) or ``crontab`` unless it lives in a directory of fakes the test
-  installed, nor one of forge, terminal and network clients (gh, glab, claude, termctl, tmux, ssh,
-  curl, wget);
+  pr-comment, wtctl, jobsctl, claude-session) or ``crontab`` unless it lives in a directory of
+  fakes the test installed, nor one of forge, terminal and network clients (gh, glab, claude,
+  termctl, tmux, ssh, curl, wget);
 - shells and ``env`` (sh, bash, dash, zsh, env, ...) are scanned: every argv token and every word
   of a ``-c`` string is checked for those names, so ``shell=True`` and ``env forgectl`` do not slip
   through;
