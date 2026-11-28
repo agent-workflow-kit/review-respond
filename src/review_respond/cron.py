@@ -33,7 +33,6 @@ import os
 import re
 import shutil
 import sys
-import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from typing import Final
 
@@ -61,7 +60,6 @@ CRON_TOOLS: Final = ("forgectl", "agent-spawn", "pr-comment", "wtctl", "git")
 OPTIONAL_TOOL: Final = "jobsctl"
 SYSTEM_DIRS: Final = ("/usr/local/bin", "/usr/bin", "/bin")
 _REFUSED_CHARS: Final = frozenset("'\"`%$\\;&|<>(){}[]*?!#^")
-_REFUSED_CATEGORIES: Final = frozenset({"C", "Z"})
 
 _isdir = os.path.isdir  # seam: tests patch this name, not the shared `os.path` module
 
@@ -83,7 +81,7 @@ class MalformedCrontab(Exception):
 
 def _plain(text: str) -> bool:
     return bool(text) and not any(
-        ch in _REFUSED_CHARS or unicodedata.category(ch)[0] in _REFUSED_CATEGORIES for ch in text
+        ch in _REFUSED_CHARS or ch.isspace() or not ch.isprintable() for ch in text
     )
 
 

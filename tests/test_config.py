@@ -26,6 +26,8 @@ from review_respond.config import (
 from review_respond.errors import CliError
 
 from .harness import schemas
+from .harness.plugin import World
+from .harness.sandboxfake import script_kinds
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -582,8 +584,9 @@ def test_invalid_environment_exits_2_naming_the_variable(
 
 
 def test_validate_does_not_fail_on_a_bad_config(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    world: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    script_kinds(world.fakes)  # validate asks claude-session about the sandbox
     path = conf(tmp_path, "max_rounds: 0\n")
     code, out, _ = run(capsys, "validate", "--json", "--config", str(path))
     # a failed `config` check with a document, exit 12; never the exit-2 `config_invalid` envelope
