@@ -628,7 +628,8 @@ def test_validate_sends_nothing_to_a_forge(
     for tool in SIBLINGS:
         allowed = {"version", "matched"} if tool == "claude-session" else {"version"}
         assert {c.outcome for c in world.fakes.calls(tool)} <= allowed
-    assert [c.command for c in world.fakes.calls("claude-session") if c.command] == ["kinds"]
+    asked = [c.command for c in world.fakes.calls("claude-session") if c.outcome != "version"]
+    assert asked == ["kinds"]
 
 
 # ---- state --------------------------------------------------------------------------------
