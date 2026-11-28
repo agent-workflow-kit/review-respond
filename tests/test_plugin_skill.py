@@ -7,6 +7,7 @@ instructions in step with ``schemas/artifact.json`` and the artifact validator.
 
 from __future__ import annotations
 
+import importlib
 import json
 import re
 import tomllib
@@ -272,7 +273,8 @@ PINNED = [
     "skip that part and say so in the reply to that comment where a reply is allowed.",
     # decisions
     "When two comments conflict, do not guess: escalate both.",
-    "a security question",
+    "the comment needs a human decision (a design change, a change outside the working copy,"
+    " a security question, anything you cannot do safely or are unsure about).",
     "Make no edit for it.",
     "Give it no reply and no edit.",
     "A comment you skip simply has no entry in `replies`.",
@@ -389,8 +391,9 @@ def test_no_plugin_file_has_confidential_looking_content(path: Path) -> None:
 
 def sanitize_message_subject(message: str) -> str:
     """The documented ``sanitize_message`` rules that bear on a subject (a test-local mirror: the
-    commit procedure itself is not implemented yet). Drops the lines the procedure drops, then
-    the trailer-looking lines of the last paragraph, and returns the first line left."""
+    commit procedure itself is not implemented yet). Mirrors docs/interface.md (Commit) and is a
+    placeholder until the real ``sanitize_message`` exists. Drops the lines the procedure drops,
+    then the trailer-looking lines of the last paragraph, and returns the first line left."""
     lines = []
     for line in message.split("\n"):
         low = line.lower()
@@ -411,7 +414,26 @@ def sanitize_message_subject(message: str) -> str:
         if not paragraphs[-1]:
             paragraphs.pop()
     cleaned = "\n\n".join(paragraphs)
-    return cleaned.split("\n")[0][:72] if cleaned else "Address review comments"
+    subject = cleaned.split("\n")[0]
+    while (stripped := re.sub(r"^(fixup|squash|amend)!\s*", "", subject, flags=re.I)) != subject:
+        subject = stripped
+    return subject[:72] or "Address review comments"
+
+
+def test_the_real_sanitize_message_has_not_landed_so_the_mirror_is_still_needed() -> None:
+    for name in ("confirm", "hgit", "artifact", "job"):
+        try:
+            module = importlib.import_module(f"review_respond.{name}")
+        except ImportError:
+            continue
+        assert not hasattr(module, "sanitize_message"), (
+            f"review_respond.{name} now defines sanitize_message: replace the test-local"
+            " sanitize_message_subject mirror with the real function"
+        )
+
+
+def test_the_mirror_strips_leading_fixup_markers() -> None:
+    assert sanitize_message_subject("fixup! squash! Fix x") == "Fix x"
 
 
 def test_the_recommended_commit_subject_survives_the_message_procedure() -> None:
