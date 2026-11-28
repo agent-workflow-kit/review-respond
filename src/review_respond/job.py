@@ -82,8 +82,8 @@ from .store import (
 from .validate import child_env
 
 ACTOR: Final = lineage.ACTOR
-# The marker is the string in the bundled plugin's SKILL.md; tests/test_plugin_skill.py keeps the two
-# equal (this constant is the single source the validator reads).
+# The marker is the string in the bundled plugin's SKILL.md; tests/test_plugin_skill.py keeps
+# the two equal (this constant is the single source the validator reads).
 SKILL_MARKER: Final = "review-respond:respond-to-review:v1"
 PR_LEASE_WAIT: Final = 60.0
 MAX_NOTE_BYTES: Final = 8192

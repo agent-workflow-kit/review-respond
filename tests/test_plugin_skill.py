@@ -1,7 +1,7 @@
 """The bundled plugin: layout, manifest, the respond-to-review skill and its reference marker (#40).
 
-The skill text is the one place the marker string lives for the model; ``job.SKILL_MARKER`` is the one
-place the validator reads it. These tests keep the two equal and keep the skill's artifact
+The skill text is the one place the marker string lives for the model; ``job.SKILL_MARKER`` is
+the one place the validator reads it. These tests keep the two equal and keep the skill's artifact
 instructions in step with ``schemas/artifact.json`` and the artifact validator.
 """
 
@@ -74,7 +74,8 @@ def test_no_hooks_mcp_commands_or_agents_ship_in_the_plugin() -> None:
     # A plugin directory may carry these; none may, so the skill cannot widen what the run can do.
     names = {p.relative_to(PLUGIN).parts[0] for p in PLUGIN.iterdir()}
     assert names == {".claude-plugin", "skills"}
-    assert not [p for p in PLUGIN.rglob("*") if p.name in {"hooks.json", ".mcp.json", "settings.json"}]
+    banned = {"hooks.json", ".mcp.json", "settings.json"}
+    assert not [p for p in PLUGIN.rglob("*") if p.name in banned]
     assert not [p for p in PLUGIN.rglob("*") if p.is_symlink()]
 
 
@@ -115,9 +116,9 @@ def test_the_marker_is_in_the_skill_exactly_once_and_equals_the_job_constant() -
     assert text.splitlines().count(job.SKILL_MARKER) == 1
     assert text.count(f'"skill_marker": "{job.SKILL_MARKER}"') == 1
     # on a line of its own, alone in a code fence, so the model copies it without surrounding text
-    assert re.search(
-        r"^```text\n" + re.escape(job.SKILL_MARKER) + r"\n```$", text, re.MULTILINE
-    ), "the marker must stand alone in a ```text fence"
+    assert re.search(r"^```text\n" + re.escape(job.SKILL_MARKER) + r"\n```$", text, re.MULTILINE), (
+        "the marker must stand alone in a ```text fence"
+    )
     for other in plugin_files():
         if other != SKILL:
             assert job.SKILL_MARKER not in other.read_text(encoding="utf-8"), other
@@ -186,7 +187,8 @@ def test_the_skill_states_the_validator_limits() -> None:
 
 def test_the_skill_reports_with_literal_absolute_paths_and_the_artifact_flag() -> None:
     text = skill_text()
-    assert "claude-session report done --summary-file /absolute/path/to/summary.md --artifact " in text
+    done = "claude-session report done --summary-file /absolute/path/to/summary.md --artifact "
+    assert done in text
     assert "claude-session report needs-input" in text
     assert "--reason-file" in text
     assert "$CSESSION_DIR/artifacts" in text
@@ -216,8 +218,17 @@ def test_the_skill_carries_the_anti_injection_rules() -> None:
 
 def test_the_skill_does_not_weaken_the_permission_profile() -> None:
     lower = skill_text().lower()
-    for forbidden in ("dangerouslydisable", "--no-verify", "allowed-tools", "bypasspermissions",
-                      "chmod ", "sudo", "curl ", "wget ", "ssh "):
+    for forbidden in (
+        "dangerouslydisable",
+        "--no-verify",
+        "allowed-tools",
+        "bypasspermissions",
+        "chmod ",
+        "sudo",
+        "curl ",
+        "wget ",
+        "ssh ",
+    ):
         assert forbidden not in lower, forbidden
     # it tells the agent what it must not touch
     for protected in (".git", ".claude", "hooks", "never commit", "never stage", "network"):
@@ -227,7 +238,8 @@ def test_the_skill_does_not_weaken_the_permission_profile() -> None:
 def test_the_skill_mentions_no_environment_specific_names() -> None:
     text = skill_text()
     # open-source repo: no home paths, hostnames, emails, tokens or ticket keys
-    assert not re.search(r"/home/|/Users/|@[\w-]+\.(com|org|net|io)\b|ghp_|xox[bp]-|AKIA[0-9A-Z]{8}", text)
+    secrets = r"/home/|/Users/|@[\w-]+\.(com|org|net|io)\b|ghp_|xox[bp]-|AKIA[0-9A-Z]{8}"
+    assert not re.search(secrets, text)
     assert not re.search(r"\b[A-Z]{2,10}-\d+\b", text)  # ticket keys
 
 
