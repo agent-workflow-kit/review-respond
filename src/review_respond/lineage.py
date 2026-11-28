@@ -18,8 +18,9 @@ agent ours. The original agent has no row, so it is never stopped, torn down or 
 
 Seams owned by later issues:
 
-- TODO(#26): the cleanup rule marks a terminal round's fork and a closed PR's base fork
-  ``teardown_pending`` (``mark_teardown_pending`` is its primitive; it refuses the base).
+- ``cleanup.py`` (#26) marks a terminal round's fork (``mark_teardown_pending``, which refuses the
+  base) and a closed PR's base fork (``mark_base_teardown_pending``, which also clears the PR's
+  base pointer) ``teardown_pending``.
 - TODO(#32): ``confirm`` calls ``switch_base`` in the transaction that records ``pushed`` or
   ``done``.
 - TODO(#37): ``post-attention`` ``teardown_refused`` fires when ``teardown_pass`` reports

@@ -413,15 +413,21 @@ class State:
             return None
         doc = json.loads(path.read_text())
         found: dict[str, Any] | None = None
-        for entry in doc["entries"]:
-            if entry["tool"] != tool or entry["command"] != parsed.command:
-                continue
-            if entry["remaining"] is not None and entry["remaining"] <= 0:
-                continue
-            if not _matches(entry.get("match", {}), parsed):
-                continue
-            found = entry
-            break
+        # an entry scripted as a fallback answers only when no other entry matches
+        for want_fallback in (False, True):
+            for entry in doc["entries"]:
+                if bool(entry.get("fallback")) != want_fallback:
+                    continue
+                if entry["tool"] != tool or entry["command"] != parsed.command:
+                    continue
+                if entry["remaining"] is not None and entry["remaining"] <= 0:
+                    continue
+                if not _matches(entry.get("match", {}), parsed):
+                    continue
+                found = entry
+                break
+            if found is not None:
+                break
         if found is None:
             return None
         if found["remaining"] is not None:

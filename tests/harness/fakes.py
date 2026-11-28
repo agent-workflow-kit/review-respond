@@ -79,8 +79,11 @@ class Fakes:
         times: int | None = 1,
         sleep: float = 0.0,
         wait_for: Path | str | None = None,
+        fallback: bool = False,
     ) -> int:
-        """Script one answer. ``json`` is validated against the pinned schema first.
+        """Script one answer. ``fallback=True`` answers only when no other entry matches (a scene's
+        default for calls a test does not care about; use it with ``times=None``). ``json`` is
+        validated against the pinned schema first.
 
         ``schema`` defaults to ``<tool>/cli/<command>.json`` for exit 0 and
         ``<tool>/cli/error.json`` otherwise; pass a schema id for commands whose non-zero exit
@@ -117,6 +120,7 @@ class Fakes:
             "match": match or {},
             "result": result,
             "remaining": times,
+            "fallback": fallback,
         }
         doc["entries"].append(entry)
         self._save(doc)

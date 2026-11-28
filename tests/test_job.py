@@ -154,7 +154,27 @@ def make_round(
     root = world.root / "tw" / "throw1"
     root.mkdir(parents=True)
     root.chmod(0o700)
+    script_cleanup_fallbacks(world.fakes, row.id)
     return Scene(world, cfg, row.id, root, state)
+
+
+def script_cleanup_fallbacks(fakes: Fakes, rid: str) -> None:
+    """What the cleanup after a terminal round may ask (docs/interface.md: Cleanup): answered only
+    when a test scripts nothing for the call itself. ``tests/test_cleanup.py`` and
+    ``tests/test_check_cleanup.py`` test the cleanup; here it is only allowed to find nothing."""
+    from tests.harness.throwaways import list_doc, record, removed
+
+    match = {"positionals": {"selector": "wt-throwaa2"}}
+    fakes.script("wtctl", "show", json=record("wt-throwaa2", rid), match=match, times=None,
+                 fallback=True)  # fmt: skip
+    fakes.script("wtctl", "remove", json=removed("wt-throwaa2", rid), match=match, times=None,
+                 fallback=True)  # fmt: skip
+    fakes.script("wtctl", "list", json=list_doc(), times=None, fallback=True)
+    fakes.script(
+        "agent-spawn", "teardown",
+        json={"agent": agent_doc(agent_id=FORK), "worktrees": [], "warnings": []},
+        schema=False, times=None, fallback=True,
+    )  # fmt: skip
 
 
 @pytest.fixture

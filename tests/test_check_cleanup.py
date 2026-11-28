@@ -19,7 +19,7 @@ from tests.harness.plugin import World
 from tests.harness.spawn_run import error_doc
 from tests.harness.throwaways import list_doc, record, removed, wt_error
 from tests.test_check import PR7, log_events, one_comment, script_comments, script_prs
-from tests.test_job import Scene, make_round
+from tests.test_job import Scene, after_launch, during, happy, make_round
 
 WT = "wt-throwaa2"
 FORK = "ag-fffffff2"
@@ -268,3 +268,88 @@ def test_check_for_one_pr_cleans_that_pr_and_skips_the_state_wide_steps(
     assert fork_state(scene) == "teardown_pending"  # torn down by the next full pass
     assert scene.fakes.calls("wtctl", "list") == []
     json.dumps(cleanup_rows(scene))
+
+
+# ---- the job runs it for its own PR once its round is terminal ----------------------------------
+
+
+@pytest.fixture
+def job_scene(world: World, capsys: pytest.CaptureFixture[str]) -> Scene:
+    return make_round(world, capsys)
+
+
+def test_a_job_that_ends_its_round_removes_the_throwaway_and_marks_the_fork(
+    job_scene: Scene,
+) -> None:
+    after_launch("failed")(job_scene)
+    code = job_scene.job()
+    assert job_scene.round()["state"] == "failed"
+    (rm,) = job_scene.calls("wtctl", "remove")
+    assert rm.positionals["selector"] == "wt-throwaa2"
+    assert job_scene.sql("SELECT state FROM throwaway_cleanups") == [("removed",)]
+    assert job_scene.sql("SELECT state FROM forks") == [("teardown_pending",)]
+    assert job_scene.calls("agent-spawn", "teardown") == []  # the next check tears it down
+    assert code in (1, 12)
+
+
+def test_a_failing_cleanup_never_changes_the_jobs_exit_code(job_scene: Scene) -> None:
+    after_launch("failed")(job_scene)
+    job_scene.fakes.script(
+        "wtctl", "show", json=record("wt-throwaa2", job_scene.rid),
+        match={"positionals": {"selector": "wt-throwaa2"}},
+    )  # fmt: skip
+    job_scene.fakes.script(
+        "wtctl", "remove", json=wt_error("internal"), exit=12,
+        match={"positionals": {"selector": "wt-throwaa2"}},
+    )  # fmt: skip
+    assert job_scene.job() == 12  # as without the cleanup (the wait-18 row of test_job)
+    assert job_scene.sql("SELECT state, failed_passes FROM throwaway_cleanups") == [("pending", 1)]
+    assert ("throwaway_remove_failed", "wt-throwaa2:12") in warnings(job_scene.world)
+
+
+def test_a_job_whose_round_stays_running_cleans_nothing(job_scene: Scene) -> None:
+    happy(job_scene)
+    job_scene.job()
+    assert job_scene.round()["state"] == "running"
+    assert job_scene.calls("wtctl", "remove") == [] and job_scene.calls("wtctl", "list") == []
+    assert job_scene.sql("SELECT state FROM forks") == [("round",)]
+
+
+def test_a_job_that_cannot_take_the_pr_lease_leaves_the_cleanup_to_check(
+    job_scene: Scene, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import threading
+
+    go = job_scene.world.root / "lease-held"
+    after_launch("failed", wait_for=go)(job_scene)
+
+    release = threading.Event()
+
+    def hold() -> None:  # after the job's own use of the PR lease, while it waits for the agent
+        store = Store.open(open_state_dir(job_scene.state), write=True, close_state=True)
+        try:
+            lease = store.try_acquire(pr_lease_key(pr_digest(PR7)), heartbeat=None)
+            assert lease is not None
+            go.touch()  # only now may the fake agent finish
+            release.wait(timeout=60)
+            lease.release()
+        finally:
+            store.close()
+
+    t = during(job_scene, "agent-spawn", "wait", hold)
+    assert job_scene.job() == 12
+    release.set()
+    t.join(timeout=60)
+    assert job_scene.calls("wtctl", "remove") == []
+    assert job_scene.sql("SELECT state FROM forks") == [("round",)]
+    scripts = job_scene.fakes
+    scripts.script(
+        "wtctl", "show", json=record("wt-throwaa2", job_scene.rid),
+        match={"positionals": {"selector": "wt-throwaa2"}},
+    )  # fmt: skip
+    script_prs(scripts, [])
+    scripts.script("forgectl", "show", json=builders.forgectl_show(head_sha="a" * 40), times=None)
+    assert main(["check", "--json", "--config", str(job_scene.config)]) == 0
+    capsys.readouterr()
+    assert job_scene.sql("SELECT state FROM throwaway_cleanups") == [("removed",)]
+    assert job_scene.sql("SELECT state FROM forks") == [("torn_down",)]
