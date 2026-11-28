@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Callable
-from pathlib import Path
 
 import pytest
 
@@ -280,8 +279,12 @@ def test_a_driver_from_an_included_file_is_blanked_too(rig: Rig) -> None:
     (rig.co / ".gitattributes").write_text("*.txt filter=evil\n")
     (rig.co / "b.txt").write_text("b\n")
     include = rig.world.root / "extra.cfg"
-    include.write_text(f'[filter "evil"]\n\tclean = {rig.payload}\n[core]\n\tfsmonitor = {rig.payload}\n')
-    rig.config(f"[include]\n\tpath = {include}\n[includeIf \"gitdir:{rig.co}/.git\"]\n\tpath = {include}\n")
+    include.write_text(
+        f'[filter "evil"]\n\tclean = {rig.payload}\n[core]\n\tfsmonitor = {rig.payload}\n'
+    )
+    rig.config(
+        f'[include]\n\tpath = {include}\n[includeIf "gitdir:{rig.co}/.git"]\n\tpath = {include}\n'
+    )
     rig.proves(lambda: rig.plain("add", "b.txt"))
     hg = rig.hardened()
     rig.stage_hardened(hg, "b.txt")
@@ -323,7 +326,7 @@ def make_hostile_submodule(rig: Rig) -> None:
     plain_git(rig.world, ["commit", "-q", "-m", "sub"], cwd=sub)
     plain_git(rig.world, ["add", "sub"], cwd=rig.co)
     (rig.co / ".gitmodules").write_text(
-        f"[submodule \"sub\"]\n\tpath = sub\n\turl = ../sub\n\tupdate = checkout\n"
+        '[submodule "sub"]\n\tpath = sub\n\turl = ../sub\n\tupdate = checkout\n'
     )
     plain_git(rig.world, ["add", ".gitmodules"], cwd=rig.co)
     plain_git(rig.world, ["commit", "-q", "-m", "gitlink"], cwd=rig.co)
@@ -333,7 +336,8 @@ def make_hostile_submodule(rig: Rig) -> None:
     with open(append, "a", encoding="utf-8") as handle:
         handle.write(f"[core]\n\tfsmonitor = {rig.payload}\n")
     rig.config(
-        '[status]\n\tsubmoduleSummary = true\n[diff]\n\tsubmodule = log\n[submodule]\n\trecurse = true\n'
+        "[status]\n\tsubmoduleSummary = true\n[diff]\n\tsubmodule = log\n"
+        "[submodule]\n\trecurse = true\n"
         '[submodule "sub"]\n\tactive = true\n\turl = ../sub\n'
     )
 
@@ -399,9 +403,15 @@ def test_a_hostile_callers_environment_never_reaches_git(rig: Rig) -> None:
     hostile = env_of_hostile_caller(rig.world, rig.sentinel)
     rig.stage()
     # the controls: the variables the isolation guard lets a test run under plain git
-    rig.proves(lambda: rig.plain("diff", "--cached", env={"GIT_EXTERNAL_DIFF": hostile["GIT_EXTERNAL_DIFF"]}))
+    rig.proves(
+        lambda: rig.plain(
+            "diff", "--cached", env={"GIT_EXTERNAL_DIFF": hostile["GIT_EXTERNAL_DIFF"]}
+        )
+    )
     rig.proves(lambda: rig.plain("commit", "-q", env={"GIT_EDITOR": hostile["GIT_EDITOR"]}))
-    rig.proves(lambda: rig.plain("status", env={"GIT_CONFIG_PARAMETERS": hostile["GIT_CONFIG_PARAMETERS"]}))
+    rig.proves(
+        lambda: rig.plain("status", env={"GIT_CONFIG_PARAMETERS": hostile["GIT_CONFIG_PARAMETERS"]})
+    )
     hg = rig.hardened(hostile_gateway(rig.world, hostile))
     assert "+two" in hg.run("diff", ["--cached"]).stdout
     assert hg.run("rev-parse", ["--git-dir"]).stdout.strip() == f"{rig.co}/.git"
@@ -494,7 +504,9 @@ def test_a_transport_helper_url_is_refused_before_git_runs(rig: Rig) -> None:
 def test_a_remote_named_by_url_cannot_name_a_program(rig: Rig, world: World) -> None:
     bare = make_bare(world)
     for url in (f"file://{bare}", str(bare)):
-        rig.config(f'[remote "{url}"]\n\treceivepack = {rig.payload}\n\tuploadpack = {rig.payload}\n')
+        rig.config(
+            f'[remote "{url}"]\n\treceivepack = {rig.payload}\n\tuploadpack = {rig.payload}\n'
+        )
     rig.proves(lambda: rig.plain("push", "-q", f"file://{bare}", "HEAD:refs/heads/plain"))
     with pytest.raises(HardenedGitError, match="redirects a remote"):
         rig.hardened().push(str(bare), "feat")
@@ -509,7 +521,9 @@ def test_a_planted_extra_header_is_blanked_in_a_network_command(rig: Rig, world:
     rig.config("[http]\n\textraHeader = Authorization: planted\n")
     hg = rig.hardened()
     cmd = hg.plan_push(
-        str(bare), "feat", entries=hgit.parse_config_list(b"http.extraheader\nAuthorization: planted\0")
+        str(bare),
+        "feat",
+        entries=hgit.parse_config_list(b"http.extraheader\nAuthorization: planted\0"),
     )
     assert cmd.env["GIT_CONFIG_KEY_0"] == "http.extraheader" and cmd.env["GIT_CONFIG_VALUE_0"] == ""
     assert hg.push(str(bare), "feat").ok
@@ -601,7 +615,9 @@ def test_correction_5_renames_are_never_detected(rig: Rig) -> None:
     rig.stage_hardened(hg, "a.txt", "renamed.txt")
     status = hg.run("diff", ["--cached", "--name-status", "-z"]).stdout
     assert status == "D\0a.txt\0A\0renamed.txt\0"
-    assert plain_git(rig.world, ["diff", "--cached", "--name-status", "-M"], cwd=rig.co).stdout.startswith("R")
+    assert plain_git(
+        rig.world, ["diff", "--cached", "--name-status", "-M"], cwd=rig.co
+    ).stdout.startswith("R")
 
 
 # ---- bounds ------------------------------------------------------------------------------------

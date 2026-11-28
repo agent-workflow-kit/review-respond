@@ -5,7 +5,8 @@ call it and never run git any other way:
 
 - TODO(#28): the stored diff (``add --pathspec-from-file``, ``diff --cached`` in three forms) and
   the extraction into the clean checkout call :meth:`HardenedGit.run`.
-- TODO(#33): the commit (``commit -F <message file>``) and its identity call :meth:`HardenedGit.run`.
+- TODO(#33): the commit (``commit -F <message file>``) and its identity call
+  :meth:`HardenedGit.run`.
 - TODO(#34): the push, ``remote_head`` and the default-branch read call :meth:`HardenedGit.push`
   and :meth:`HardenedGit.ls_remote`, then :func:`parse_ls_remote`, :func:`remote_ref_sha` and
   :func:`default_branch`.
@@ -27,7 +28,8 @@ What one call does:
 - Output is capped through the gateway (``max_output``) and every call has a timeout; the
   gateway stops the whole process group on either.
 - The checkout must be a directory owned by the current user whose ``.git`` is a real directory (no
-  symlink, no pointer file, no ``commondir``); ``--git-dir`` and ``--work-tree`` are always explicit,
+  symlink, no pointer file, no ``commondir``); ``--git-dir`` and ``--work-tree`` are always
+  explicit,
   so ``core.worktree`` and discovery never apply.
 
 The two documented corrections to the recipe's literal text (interface.md, Hardened git) are
@@ -50,7 +52,6 @@ import re
 import stat
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from .artifact import path_problem
 from .gateway import Gateway, Result, parse_version
@@ -371,11 +372,15 @@ def network_config_problem(entries: Iterable[tuple[str, str | None]]) -> str | N
 # ---------------------------------------------------------------------------------------------
 
 _HOST = r"[A-Za-z0-9][A-Za-z0-9.-]*"
-_HTTPS_RE = re.compile(rf"https://(?P<host>{_HOST})(?::(?P<port>[0-9]{{1,5}}))?(?:/[^\x00-\x20\x7f\\%?#]*)?")
+_HTTPS_RE = re.compile(
+    rf"https://(?P<host>{_HOST})(?::(?P<port>[0-9]{{1,5}}))?(?:/[^\x00-\x20\x7f\\%?#]*)?"
+)
 _SSH_URL_RE = re.compile(
     rf"ssh://(?:[A-Za-z0-9][A-Za-z0-9._-]*@)?{_HOST}(?::[0-9]{{1,5}})?(?:/[^\x00-\x20\x7f\\%?#]*)?"
 )
-_SCP_RE = re.compile(rf"[A-Za-z0-9][A-Za-z0-9._-]*@{_HOST}:[^\x00-\x20\x7f\\%?#-][^\x00-\x20\x7f\\%?#]*")
+_SCP_RE = re.compile(
+    rf"[A-Za-z0-9][A-Za-z0-9._-]*@{_HOST}:[^\x00-\x20\x7f\\%?#-][^\x00-\x20\x7f\\%?#]*"
+)
 _LOCAL_RE = re.compile(r"/[^\x00-\x1f\x7f\\]*")
 
 
@@ -414,7 +419,11 @@ def valid_branch_name(name: str) -> bool:
     """A conservative branch name: ASCII components of letters, digits, ``_``, ``.`` and ``-``,
     each starting with a letter, digit or ``_``. Narrower than git's rules on purpose (a name
     git would accept, such as one with non-ASCII letters, is refused here)."""
-    if not isinstance(name, str) or not name or len(name.encode("utf-8", "replace")) > MAX_REF_BYTES:
+    if (
+        not isinstance(name, str)
+        or not name
+        or len(name.encode("utf-8", "replace")) > MAX_REF_BYTES
+    ):
         return False
     if name == "HEAD" or name.startswith("refs/"):
         return False
@@ -495,13 +504,17 @@ class GitCommand:
 
 def _check_value(sub: str, option: str, kind: str, value: str) -> None:
     if not value or value.startswith("-") or any(c in value for c in "\n\r\0"):
-        raise HardenedGitError(f"{sub}: the value of {option} is empty, option-like or holds a newline")
+        raise HardenedGitError(
+            f"{sub}: the value of {option} is empty, option-like or holds a newline"
+        )
     if kind == _PATH and not os.path.isabs(value):
         raise HardenedGitError(f"{sub}: the value of {option} must be an absolute path")
 
 
 def _parse_options(sub: str, args: Sequence[str]) -> tuple[list[str], set[str], list[str]]:
-    """Check ``args`` against the exact option table: ``(tokens, option names seen, positionals)``."""
+    """Check ``args`` against the exact option table.
+
+    Returns ``(tokens, option names seen, positionals)``."""
     table = _OPTIONS[sub]
     tokens: list[str] = []
     seen: set[str] = set()
@@ -522,7 +535,9 @@ def _parse_options(sub: str, args: Sequence[str]) -> tuple[list[str], set[str], 
             raise HardenedGitError(f"{sub}: '-' is not accepted")
         name, eq, attached = token.partition("=") if token.startswith("--") else (token, "", "")
         if name in _INJECTED.get(sub, ()) or token.startswith(_INJECTED_PREFIXES.get(sub, ("\0",))):
-            raise HardenedGitError(f"{sub}: {name} is injected by the module or would undo an injected flag")
+            raise HardenedGitError(
+                f"{sub}: {name} is injected by the module or would undo an injected flag"
+            )
         kind = table.get(name)
         if kind is None:
             raise HardenedGitError(f"{sub}: {token[:60]!r} is not an allowed option")
@@ -552,7 +567,9 @@ def _identity_ok(value: str, what: str) -> str:
         or any(c in value for c in "\n\r\0<>")
         or any(ord(c) < 32 or ord(c) == 127 for c in value)
     ):
-        raise HardenedGitError(f"the {what} is empty or holds a control character, '<', '>' or a leading dash")
+        raise HardenedGitError(
+            f"the {what} is empty or holds a control character, '<', '>' or a leading dash"
+        )
     return value
 
 
@@ -600,15 +617,21 @@ class HardenedGit:
             try:
                 st = os.lstat(path)
             except OSError as exc:
-                raise HardenedGitError(f"cannot inspect the {what} ({type(exc).__name__})") from None
+                raise HardenedGitError(
+                    f"cannot inspect the {what} ({type(exc).__name__})"
+                ) from None
             if stat.S_ISLNK(st.st_mode):
                 raise HardenedGitError(f"the {what} is a symlink")
             if not stat.S_ISDIR(st.st_mode):
-                raise HardenedGitError(f"the {what} is not a directory (a pointer file or special file)")
+                raise HardenedGitError(
+                    f"the {what} is not a directory (a pointer file or special file)"
+                )
             if st.st_uid != uid:
                 raise HardenedGitError(f"the {what} is not owned by the current user")
         if os.path.lexists(os.path.join(self.git_dir, "commondir")):
-            raise HardenedGitError("the .git directory has a commondir file (a redirected admin dir)")
+            raise HardenedGitError(
+                "the .git directory has a commondir file (a redirected admin dir)"
+            )
 
     # -- building (pure) ------------------------------------------------------------------------
 
@@ -651,7 +674,9 @@ class HardenedGit:
     ) -> GitCommand:
         """The argv, environment and cwd of a local command (``entries``: the config listing)."""
         if subcommand not in _LOCAL_SUBCOMMANDS:
-            raise HardenedGitError(f"{subcommand[:40]!r} is not a git subcommand this module runs here")
+            raise HardenedGitError(
+                f"{subcommand[:40]!r} is not a git subcommand this module runs here"
+            )
         tokens, seen, positionals = _parse_options(subcommand, args)
         paths = list(paths)
         if paths and subcommand not in _WITH_PATHS:
@@ -802,7 +827,8 @@ class HardenedGit:
         max_output: int | None = None,
     ) -> Result:
         """Run a local command. ``Result.ok`` is false on a non-zero exit, a timeout and an
-        output past ``max_output`` (``Result.overflow``); refusals raise :class:`HardenedGitError`."""
+        output past ``max_output`` (``Result.overflow``); refusals raise
+        :class:`HardenedGitError`."""
         cap = self._cap(max_output)
         cmd = self.plan(subcommand, args, paths, entries=self._list_config())
         return self._exec(cmd, self._timeout, cap)

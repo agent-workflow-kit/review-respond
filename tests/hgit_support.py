@@ -77,7 +77,9 @@ def payload(sentinel: Path) -> str:
 def script(path: Path, sentinel: Path) -> Path:
     """An executable that creates ``sentinel`` (a hook, a driver, an editor)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"#!/bin/sh\ntouch {sentinel}\ncat >/dev/null 2>&1 </dev/null || true\nexit 0\n")
+    path.write_text(
+        f"#!/bin/sh\ntouch {sentinel}\ncat >/dev/null 2>&1 </dev/null || true\nexit 0\n"
+    )
     path.chmod(0o755)
     return path
 

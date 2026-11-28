@@ -4,7 +4,6 @@ run against real git (the full vector matrix is in ``test_hgit_vectors.py``, mar
 from __future__ import annotations
 
 import os
-import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -223,7 +222,11 @@ def test_a_path_named_like_a_flag_is_refused(hg: HardenedGit) -> None:
 def test_patch_output_gets_text_and_full_index(hg: HardenedGit) -> None:
     """Correction 5: review-respond's own diff flags are inserted with the others."""
     argv = planned(hg, "diff", ["--cached"]).argv
-    assert argv[argv.index("diff") + 1 : argv.index("diff") + 7] == [*GUARDS, "--text", "--full-index"]
+    assert argv[argv.index("diff") + 1 : argv.index("diff") + 7] == [
+        *GUARDS,
+        "--text",
+        "--full-index",
+    ]
 
 
 @pytest.mark.parametrize("fmt", ["--name-status", "--numstat", "--name-only", "--raw"])
@@ -371,7 +374,8 @@ def test_config_is_read_only(hg: HardenedGit) -> None:
 
 
 @pytest.mark.parametrize(
-    "path", ["", "/abs", "../up", "a/../b", "-dash", ".git/config", "a\nb", "a\x00b", "a/./b", "c:x"]
+    "path",
+    ["", "/abs", "../up", "a/../b", "-dash", ".git/config", "a\nb", "a\x00b", "a/./b", "c:x"],
 )
 def test_unsafe_paths_are_refused(hg: HardenedGit, path: str) -> None:
     with pytest.raises((HardenedGitError, GatewayError)):
@@ -461,7 +465,9 @@ def test_home_must_be_an_absolute_directory(world: World, checkout: Path) -> Non
 # ---- correction 2: the shallow file ------------------------------------------------------------
 
 
-def test_the_shallow_file_is_the_checkouts_own_not_dev_null(hg: HardenedGit, checkout: Path) -> None:
+def test_the_shallow_file_is_the_checkouts_own_not_dev_null(
+    hg: HardenedGit, checkout: Path
+) -> None:
     env = planned(hg, "rev-parse", ["--git-dir"]).env
     assert env["GIT_SHALLOW_FILE"] == str(checkout / ".git" / "shallow") != "/dev/null"
 
@@ -499,7 +505,12 @@ def test_urls_outside_the_three_forms_are_refused(url: str) -> None:
 
 
 def test_protocol_is_none_for_everything_but_push_and_ls_remote(hg: HardenedGit) -> None:
-    for sub, args in (("rev-parse", ["--git-dir"]), ("diff", []), ("add", []), ("config", ["--list"])):
+    for sub, args in (
+        ("rev-parse", ["--git-dir"]),
+        ("diff", []),
+        ("add", []),
+        ("config", ["--list"]),
+    ):
         assert planned(hg, sub, args).env["GIT_ALLOW_PROTOCOL"] == "none"
     for url, scheme in (("https://h.example.test/r", "https"), ("/srv/r.git", "file")):
         assert hg.plan_ls_remote(url, entries=[]).env["GIT_ALLOW_PROTOCOL"] == scheme
@@ -542,7 +553,9 @@ def test_push_argv_is_fixed_fast_forward_only(hg: HardenedGit) -> None:
         "push", "--porcelain", "--no-verify", "--no-recurse-submodules", "--no-follow-tags", "--",
         "https://h.example.test/r", "HEAD:refs/heads/feat/x",
     ]  # fmt: skip
-    assert not any(t in argv for t in ("--force", "-f", "--force-with-lease", "--mirror", "--delete"))
+    assert not any(
+        t in argv for t in ("--force", "-f", "--force-with-lease", "--mirror", "--delete")
+    )
     assert not any(t.startswith("+") for t in argv)
 
 
@@ -600,13 +613,17 @@ def test_a_non_default_port_is_part_of_the_scope_and_443_is_not(hg: HardenedGit)
     assert plain["GIT_CONFIG_KEY_0"] == "http.https://git.example.test/.extraHeader"
 
 
-@pytest.mark.parametrize("url", ["ssh://git@h.example.test/r", "git@h.example.test:r", "/srv/r.git"])
+@pytest.mark.parametrize(
+    "url", ["ssh://git@h.example.test/r", "git@h.example.test:r", "/srv/r.git"]
+)
 def test_a_token_never_goes_over_ssh_or_to_a_local_path(hg: HardenedGit, url: str) -> None:
     with pytest.raises(HardenedGitError, match="https"):
         hg.plan_push(url, "feat", entries=[], auth_header=HEADER)
 
 
-@pytest.mark.parametrize("header", ["", "no colon", "A: b\nC: d", "A: b\r\nC: d", "A: b\x00", ": x"])
+@pytest.mark.parametrize(
+    "header", ["", "no colon", "A: b\nC: d", "A: b\r\nC: d", "A: b\x00", ": x"]
+)
 def test_a_malformed_header_is_refused(hg: HardenedGit, header: str) -> None:
     with pytest.raises((HardenedGitError, GatewayError)):
         hg.plan_push("https://h.example.test/r", "feat", entries=[], auth_header=header)
@@ -657,7 +674,11 @@ def test_every_filter_driver_is_blanked_by_name() -> None:
 
 def test_every_extra_header_key_is_blanked_by_its_exact_name() -> None:
     blank = dict(hgit.blanking_entries(hgit.parse_config_list(LISTING)))
-    for key in ("http.extraheader", "http.https://other.example.test/.extraHeader", "HTTP.extraHeader"):
+    for key in (
+        "http.extraheader",
+        "http.https://other.example.test/.extraHeader",
+        "HTTP.extraHeader",
+    ):
         assert blank[key] == ""
 
 
@@ -671,7 +692,7 @@ def test_blanking_entries_reach_the_environment_before_the_token(hg: HardenedGit
 
 
 def test_a_driver_name_with_odd_bytes_round_trips(hg: HardenedGit) -> None:
-    entries = hgit.parse_config_list(b"filter.we ird=\"x.clean\nv\0")
+    entries = hgit.parse_config_list(b'filter.we ird="x.clean\nv\0')
     assert hgit.filter_names(entries) == ['we ird="x']
 
 
@@ -756,9 +777,7 @@ def test_timeouts_must_be_positive_and_finite(world: World, checkout: Path, bad:
     "answer",
     [result("", 128), result("", 0, timed_out=True), result("", 0, overflow=True)],
 )
-def test_a_failed_config_listing_fails_closed(
-    world: World, checkout: Path, answer: Result
-) -> None:
+def test_a_failed_config_listing_fails_closed(world: World, checkout: Path, answer: Result) -> None:
     rec = Recorder(world.env, [answer])
     with pytest.raises(HardenedGitError, match="config"):
         hg_on(world, checkout, rec).run("rev-parse", ["--git-dir"])
@@ -868,7 +887,9 @@ def test_smoke_add_diff_commit_and_push_against_real_git(world: World) -> None:
     co = make_checkout(world, "smoke")
     bare = make_bare(world)
     gw = Gateway(world.env, default_timeout=60.0)
-    hg = HardenedGit(gw, checkout=co, home=world.home, git_bin=GIT, identity=("T", "t@example.test"))
+    hg = HardenedGit(
+        gw, checkout=co, home=world.home, git_bin=GIT, identity=("T", "t@example.test")
+    )
     assert hg.check_version() >= (2, 34, 0)
     (co / "a.txt").write_text("one\ntwo\n")
     (co / "new.txt").write_text("n\n")
@@ -924,7 +945,9 @@ def test_smoke_push_succeeds_from_a_shallow_clone(world: World) -> None:
     bare = make_bare(world)
     plain_git(world, ["push", "-q", str(bare), "main"], cwd=source)
     shallow = world.root / "shallow"
-    plain_git(world, ["clone", "-q", "--depth", "1", f"file://{bare}", str(shallow)], cwd=world.root)
+    plain_git(
+        world, ["clone", "-q", "--depth", "1", f"file://{bare}", str(shallow)], cwd=world.root
+    )
     assert (shallow / ".git" / "shallow").exists()
     (shallow / "a.txt").write_text("new\n")
     plain_git(world, ["commit", "-q", "-a", "-m", "n"], cwd=shallow)
