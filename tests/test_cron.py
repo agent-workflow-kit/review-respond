@@ -651,3 +651,10 @@ def test_json_goes_to_the_result_file_too(
     target = tmp_path / "r.json"
     assert main(["cron", "install", "--json", "--result-file", str(target)]) == 0
     assert json.loads(target.read_text()) == json.loads(capsys.readouterr().out)
+
+
+def test_the_wrapper_refuses_to_install_an_empty_table(world: World) -> None:
+    from review_respond.gateway import Gateway, GatewayError
+
+    with pytest.raises(GatewayError):
+        Gateway(world.env).crontab.write("")

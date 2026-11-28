@@ -128,8 +128,9 @@ def test_job_is_hidden_from_top_level_help(capsys: pytest.CaptureFixture[str]) -
 
 
 # validate is implemented (tests/test_validate.py), check, list and show in tests/test_check.py,
-# the hidden _job in tests/test_job.py, respond and stop in tests/test_respond.py and test_stop.py
-IMPLEMENTED = {"validate", "check", "list", "show", "_job", "respond", "stop"}
+# the hidden _job in tests/test_job.py, respond and stop in tests/test_respond.py and test_stop.py,
+# cron in tests/test_cron.py
+IMPLEMENTED = {"validate", "check", "list", "show", "_job", "respond", "stop", "cron"}
 
 
 @pytest.mark.parametrize("command", [c for c in [*COMMANDS, "_job"] if c not in IMPLEMENTED])
@@ -1121,7 +1122,8 @@ def test_dry_run_is_accepted_only_where_documented(
 ) -> None:
     code = run(capsys, *argv_for(command, "--dry-run"))[0]
     # `check --dry-run` is implemented: with no state directory it prints an empty result;
-    # `respond` and `stop` have nothing stored to answer from: exit 10 `not_found`
+    # `respond` and `stop` have nothing stored to answer from: exit 10 `not_found`; `cron` stops
+    # at exit 1 because no review-respond executable is on the test PATH (nothing is written)
     expected = 0 if command == "check" else 10 if command in ("respond", "stop") else 1
     assert code == (expected if command in DRY_RUN else 2)
 
