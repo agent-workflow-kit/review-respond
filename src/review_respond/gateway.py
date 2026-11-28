@@ -182,6 +182,7 @@ class Gateway:
         self.jobsctl = Jobsctl(self)
         self.claude_session = ClaudeSession(self)
         self.git = Git(self)
+        self.crontab = Crontab(self)
 
     def run(
         self,
@@ -497,6 +498,9 @@ FORGECTL_COMMENTS_CAP = 64 * 1024 * 1024
 AGENT_SPAWN_OUTPUT_CAP = 8 * 1024 * 1024
 WTCTL_OUTPUT_CAP = 8 * 1024 * 1024
 JOBSCTL_OUTPUT_CAP = 8 * 1024 * 1024  # the documents of ``jobsctl`` are small
+CLAUDE_SESSION_KINDS_CAP = 1024 * 1024  # one kind's profile (``validate``'s sandbox probe)
+CRONTAB_TABLE_CAP = 1024 * 1024  # a larger table is not touched (``cron``)
+CRONTAB_TIMEOUT = 30.0
 
 
 class Forgectl(_Tool):
@@ -850,7 +854,9 @@ class ClaudeSession(_Tool):
     prog = "claude-session"
 
     def kinds(self, kind: str = "respond") -> Result:
-        return self._run(["kinds", "--kind", _arg(kind, "kind"), "--json"])
+        return self._run(
+            ["kinds", "--kind", _arg(kind, "kind"), "--json"], max_output=CLAUDE_SESSION_KINDS_CAP
+        )
 
 
 class Git(_Tool):
@@ -897,3 +903,41 @@ class Git(_Tool):
 
     def version(self) -> Result:
         return self.gateway.run(["git", "--version"], timeout=15.0, env=self.environment())
+
+
+class Crontab:
+    """The user's crontab through the ``crontab`` program, for ``cron`` and ``validate`` only.
+
+    A table travels as text decoded with ``surrogateescape``, so any bytes outside the managed
+    block come back unchanged. It is written only on stdin (``crontab -``), never as a file in the
+    spool directory. The environment is the gateway's plus ``LC_ALL=C``: the ``no crontab for``
+    message that tells an empty crontab from a failure is not translated.
+    """
+
+    prog = "crontab"
+
+    def __init__(self, gateway: Gateway) -> None:
+        self.gateway = gateway
+
+    def _run(self, args: Sequence[str], *, stdin: str | None = None) -> Result:
+        env = {k: v for k, v in self.gateway.env.items() if k != "CRONTAB_NOHEADER"}
+        env["LC_ALL"] = "C"
+        return self.gateway.run(
+            [self.prog, *args],
+            stdin=stdin,
+            timeout=CRONTAB_TIMEOUT,
+            env=env,
+            max_output=CRONTAB_TABLE_CAP + 1 if stdin is None else None,
+        )
+
+    def read(self) -> Result:
+        return self._run(["-l"])
+
+    def write(self, table: str) -> Result:
+        """Replace the table with ``table`` (it may not be empty: use ``remove``)."""
+        if not table:
+            raise GatewayError("an empty table is removed, not installed")
+        return self._run(["-"], stdin=table)
+
+    def remove(self) -> Result:
+        return self._run(["-r"])

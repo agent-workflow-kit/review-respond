@@ -1,0 +1,13 @@
+{
+  "action": "uninstall",
+  "block": [
+    "# review-respond managed v1 every=5m",
+    "PATH=<ROOT>/bin:/usr/local/bin:/usr/bin:/bin",
+    "XDG_CONFIG_HOME=<ROOT>/xdg/config",
+    "XDG_STATE_HOME=<ROOT>/xdg/state",
+    "*/5 * * * * '<ROOT>/bin/review-respond' check --quiet",
+    "# review-respond managed end"
+  ],
+  "changed": true,
+  "dry_run": false
+}
