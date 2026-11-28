@@ -9,7 +9,7 @@ Rules while active:
 - an executable is resolved (PATH-relative names too, then symlinks) and must lie under an allowed
   directory (the fakes, the interpreter and its prefixes, the test's private root, the standard
   system directories); its resolved name must not be a sibling program (forgectl, agent-spawn,
-  pr-comment, wtctl, jobsctl, claude-session) unless it lives in a directory of fakes the test
+  pr-comment, wtctl, jobsctl, claude-session) or ``crontab`` unless it lives in a directory of fakes the test
   installed, nor one of forge, terminal and network clients (gh, glab, claude, termctl, tmux, ssh,
   curl, wget);
 - shells and ``env`` (sh, bash, dash, zsh, env, ...) are scanned: every argv token and every word
@@ -44,8 +44,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+# ``crontab`` is guarded like a sibling: it is only ever the fake a test installed, because the real
+# one edits the user's crontab (a probe once did exactly that).
 SIBLINGS = frozenset(
-    {"forgectl", "agent-spawn", "pr-comment", "wtctl", "jobsctl", "claude-session"}
+    {"forgectl", "agent-spawn", "pr-comment", "wtctl", "jobsctl", "claude-session", "crontab"}
 )
 NEVER = frozenset({"gh", "glab", "claude", "termctl", "tmux", "ssh", "curl", "wget"})
 LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost", ""})

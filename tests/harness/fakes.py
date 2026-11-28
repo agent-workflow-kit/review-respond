@@ -54,8 +54,11 @@ class Fakes:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(FAKEBIN / "fakecore.py", self.bin_dir / "fakecore.py")
         (self.bin_dir / "fakebin.state").write_text(str(self.state_dir) + "\n")
-        for tool in TOOLS:
-            shutil.copyfile(PINNED / tool / "grammar.json", self.bin_dir / f"{tool}.grammar.json")
+        for tool in (*TOOLS, "crontab"):  # crontab has no pinned grammar: tests/fakebin/crontab
+            if tool in TOOLS:
+                shutil.copyfile(
+                    PINNED / tool / "grammar.json", self.bin_dir / f"{tool}.grammar.json"
+                )
             lines = (FAKEBIN / tool).read_text().splitlines(keepends=True)
             target = self.bin_dir / tool
             target.write_text(f"#!{sys.executable}\n" + "".join(lines[1:]))
