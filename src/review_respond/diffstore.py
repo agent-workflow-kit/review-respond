@@ -20,11 +20,23 @@ bytes, parsed strictly, and only sanitized text reaches a log line or an error m
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import time
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Final
+from pathlib import Path
+from typing import Any, Final
+
+from . import labels
+from .artifact import Artifact, check_path_state
+from .errors import CliError
+from .gateway import Gateway, GatewayError, Result, Wtctl
+from .hgit import HardenedGit, HardenedGitError
+from .prompt import sanitize
+from .settings import check_throwaway_root
+from .store import FILES_DIR, Lease, StateDir, round_lease_key
 
 MAX_FLAGS: Final = 100
 LONG_LINE_BYTES: Final = 2000
@@ -301,3 +313,310 @@ def assemble(
         deletions=sum(e.deletions or 0 for e in counted),
     )
     return StoredDiff(text, digest(text) if text else None, stats, flags, touched)
+
+
+# ---- the stage -----------------------------------------------------------------------------------
+
+ACTOR: Final = "auto:review-respond"
+CALL_TIMEOUT: Final = 120.0  # seconds one wtctl call of the stage may take (create fetches)
+REMOVE_TIMEOUT: Final = 30.0
+MAX_DIFF_BYTES: Final = 32 * 1024 * 1024  # a larger patch is not stored: diff_failed
+MAX_LISTING_BYTES: Final = 8 * 1024 * 1024
+_WT_RE: Final = re.compile(r"wt-[a-z2-7]{8}")
+
+
+@dataclass(frozen=True)
+class DiffOutcome:
+    """The stage's answer: ``stored`` on success, else ``failure`` (``diff_failed``,
+    ``empty_result`` or ``artifact_invalid`` with ``detail`` ``path_state``) and a sanitized,
+    one-line ``message`` for the log (it never carries a path or any agent text)."""
+
+    stored: StoredDiff | None = None
+    failure: str | None = None
+    detail: str | None = None
+    message: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.failure is None
+
+
+class _Fail(Exception):
+    def __init__(self, message: str, *, failure: str = "diff_failed", detail: str | None = None):
+        super().__init__(message)
+        self.failure, self.detail = failure, detail
+
+
+def _doc(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}  # pyright: ignore[reportUnknownVariableType]
+
+
+def _nul_list(paths: Iterable[str]) -> bytes:
+    return b"".join(p.encode("utf-8") + b"\0" for p in paths)
+
+
+def record_clean(lease: Lease, round_id: str, throwaway_id: str, now: float) -> None:
+    """Record a clean checkout of this round in its own transaction (``throwaway_cleanups``,
+    role ``clean``, ``pending``), before anything else is done with it: the cleanup removes it
+    once the round is no longer running, whatever happens to this process."""
+    if lease.key != round_lease_key(round_id) or not _WT_RE.fullmatch(throwaway_id):
+        raise ValueError("a clean checkout is recorded under its round's lease, by a plain id")
+    with lease.transaction() as conn:
+        row = conn.execute("SELECT state FROM rounds WHERE id = ?", (round_id,)).fetchone()
+        if row is None or row[0] != "running":
+            raise CliError("internal", f"round {round_id} is not running: no clean checkout")
+        known = conn.execute(
+            "SELECT round, role FROM throwaway_cleanups WHERE throwaway_id = ?", (throwaway_id,)
+        ).fetchone()
+        if known is not None:
+            if tuple(known) != (round_id, "clean"):
+                raise CliError("internal", "a throwaway id is already recorded for another use")
+            return
+        conn.execute(
+            "INSERT INTO throwaway_cleanups (throwaway_id, round, role, state, failed_passes,"
+            " warned_at, updated_at) VALUES (?, ?, 'clean', 'pending', 0, NULL, ?)",
+            (throwaway_id, round_id, now),
+        )
+
+
+def mark_clean_removed(lease: Lease, round_id: str, throwaway_id: str, now: float) -> None:
+    with lease.transaction() as conn:
+        conn.execute(
+            "UPDATE throwaway_cleanups SET state = 'removed', rev = rev + 1, updated_at = ?"
+            " WHERE throwaway_id = ? AND round = ? AND role = 'clean' AND state = 'pending'",
+            (now, throwaway_id, round_id),
+        )
+
+
+def pending_clean_ids(lease: Lease, round_id: str) -> list[str]:
+    rows = lease.store.conn.execute(
+        "SELECT throwaway_id FROM throwaway_cleanups"
+        " WHERE round = ? AND role = 'clean' AND state = 'pending' ORDER BY updated_at",
+        (round_id,),
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+class DiffStage:
+    """Build the stored diff of one round (interface: Stored diff, record time).
+
+    ``run`` never raises for a failure of the diff: it answers a ``DiffOutcome`` and has removed
+    (or left recorded, for the cleanup) the clean checkout it created. It holds the round's lease
+    (``lease``). Files it writes (the lists) live in the round's own stored-file directory, which
+    only this user can enter."""
+
+    def __init__(
+        self,
+        *,
+        wtctl: Wtctl,
+        git_gateway: Gateway,
+        state: StateDir,
+        lease: Lease,
+        off_limits: Sequence[str],
+        diff_bytes: int,
+        config_dir: str,
+        warn: Callable[[str], None] = lambda code: None,
+        now: Callable[[], float] = time.time,
+    ) -> None:
+        self.wtctl = wtctl
+        self.git_gateway = git_gateway
+        self.state = state
+        self.lease = lease
+        self.off_limits = OffLimits(off_limits)
+        self.diff_bytes = diff_bytes
+        self.config_dir = config_dir
+        self.warn = warn
+        self.now = now
+        self._made: list[str] = []
+
+    # -- the entry point ---------------------------------------------------------------------
+
+    def run(
+        self,
+        *,
+        round_id: str,
+        repo: str,
+        head_sha: str,
+        round_throwaway: str | None,
+        round_root: str,
+        artifact: Artifact,
+        replies: Sequence[tuple[str, str]],
+    ) -> DiffOutcome:
+        self._discard_leftovers(round_id)
+        self._made = []
+        try:
+            if not artifact.changed_files and not artifact.deleted_files:
+                stored = self._assemble_empty(artifact, replies)
+            else:
+                _, clean_root = self._create_clean(round_id, repo, head_sha)
+                stored = self._build(
+                    round_id, round_throwaway, round_root, clean_root, artifact, replies
+                )
+            if stored.empty and not artifact.replies:
+                return DiffOutcome(failure="empty_result", message="no replies and no changes")
+            return DiffOutcome(stored=stored)
+        except _Fail as exc:
+            return DiffOutcome(
+                failure=exc.failure, detail=exc.detail, message=sanitize(str(exc), max_chars=200)
+            )
+        except (GatewayError, HardenedGitError, DiffParseError, OSError, CliError) as exc:
+            return DiffOutcome(
+                failure="diff_failed",
+                message=sanitize(f"{type(exc).__name__}: {exc}", max_chars=200),
+            )
+        finally:
+            for wt in self._made:
+                self._remove(round_id, wt)
+
+    # -- steps -------------------------------------------------------------------------------
+
+    def _assemble_empty(self, artifact: Artifact, replies: Sequence[tuple[str, str]]) -> StoredDiff:
+        return assemble(
+            text=b"", name_status=b"", numstat=b"", message=artifact.commit_message,
+            replies=replies, off_limits=self.off_limits, diff_bytes=self.diff_bytes,
+        )  # fmt: skip
+
+    def _discard_leftovers(self, round_id: str) -> None:
+        """A clean checkout an earlier attempt of this round left (a crash): remove it first."""
+        for wt in pending_clean_ids(self.lease, round_id):
+            self._remove(round_id, wt)
+
+    def _remove(self, round_id: str, wt: str) -> None:
+        """Remove a clean checkout; one that cannot be removed stays recorded for the cleanup."""
+        try:
+            result = self.wtctl.remove(wt, actor=ACTOR, timeout=REMOVE_TIMEOUT)
+        except GatewayError:
+            self.warn("clean_remove_failed")
+            return
+        if result.returncode in (0, 10) and not result.timed_out and not result.overflow:
+            mark_clean_removed(self.lease, round_id, wt, self.now())
+        else:
+            self.warn("clean_remove_failed")
+
+    def _create_clean(self, round_id: str, repo: str, head_sha: str) -> tuple[str, str]:
+        want = labels.throwaway_labels(role="clean", round_id=round_id).labels
+        try:
+            result = self.wtctl.create_throwaway(
+                repo=repo, ref=head_sha, labels=want, source="remote", actor=ACTOR
+            )
+        except GatewayError:
+            raise _Fail("the clean checkout could not be created") from None
+        if not result.ok:
+            raise _Fail(f"wtctl create of the clean checkout failed (exit {result.returncode})")
+        doc = _doc(result.json)
+        record = _doc(doc.get("record"))
+        wt, path = record.get("id"), record.get("path")
+        if not (isinstance(wt, str) and _WT_RE.fullmatch(wt) and isinstance(path, str)):
+            raise _Fail("the clean checkout record is unreadable")
+        # recorded at once (its own transaction), before the record is judged
+        record_clean(self.lease, round_id, wt, self.now())
+        self._made.append(wt)
+        if (
+            record.get("object_type") != "throwaway"
+            or doc.get("reused") is not False
+            or record.get("source") != "remote"
+            or record.get("ref") != head_sha
+            or not all(labels.has_label(record.get("labels"), k, v) for k, v in want)
+        ):
+            raise _Fail("the clean checkout is not a fresh remote throwaway of this round")
+        base = record.get("base_dir")
+        if isinstance(base, str) and not Path(os.path.realpath(path)).is_relative_to(
+            os.path.realpath(base)
+        ):
+            raise _Fail("the clean checkout lies outside its base directory")
+        try:
+            root = check_throwaway_root(
+                path, config_dir=self.config_dir, state_dir=os.fspath(self.state.path)
+            )
+        except CliError as exc:
+            raise _Fail(f"the clean checkout path is unusable: {exc}") from None
+        return wt, root
+
+    def _store_list(self, round_id: str, data: bytes) -> str:
+        name = self.state.put_file(round_id, data)
+        return os.fspath(self.state.path / FILES_DIR / round_id / name)
+
+    def _build(
+        self,
+        round_id: str,
+        round_throwaway: str | None,
+        round_root: str,
+        clean_root: str,
+        artifact: Artifact,
+        replies: Sequence[tuple[str, str]],
+    ) -> StoredDiff:
+        if round_throwaway is None:
+            raise _Fail("the round has no recorded throwaway")
+        changed, deleted = artifact.changed_files, artifact.deleted_files
+        state = check_path_state(Path(round_root), changed=changed, deleted=deleted)
+        if not state.ok:
+            raise _Fail(state.message, failure="artifact_invalid", detail=state.detail)
+        files_from = self._store_list(round_id, _nul_list(changed)) if changed else None
+        delete_from = self._store_list(round_id, _nul_list(deleted)) if deleted else None
+        try:
+            done = self.wtctl.extract(
+                round_throwaway, dest=clean_root, files_from=files_from, delete_from=delete_from,
+                actor=ACTOR,
+            )  # fmt: skip
+        except GatewayError:
+            raise _Fail("wtctl extract could not run") from None
+        if not done.ok:
+            raise _Fail(f"wtctl extract refused or failed (exit {done.returncode})")
+        removed = self._check_extract(done, clean_root, changed, deleted)
+        pathspec = [*changed, *removed]
+        git = HardenedGit(self.git_gateway, checkout=clean_root, home=os.fspath(self.state.path))
+        if pathspec:
+            listing = self._store_list(round_id, _nul_list(pathspec))
+            self._git(git, "add", [f"--pathspec-from-file={listing}", "--pathspec-file-nul"])
+        quiet = git.run("diff", ["--cached", "--quiet"])
+        if quiet.timed_out or quiet.overflow or quiet.returncode not in (0, 1):
+            raise _Fail(f"git diff --quiet failed (exit {quiet.returncode})")
+        if quiet.returncode == 0:
+            return self._assemble_empty(artifact, replies)
+        text = self._git(git, "diff", ["--cached"], MAX_DIFF_BYTES)
+        status = self._git(git, "diff", ["--cached", "--name-status", "-z"], MAX_LISTING_BYTES)
+        numstat = self._git(git, "diff", ["--cached", "--numstat", "-z"], MAX_LISTING_BYTES)
+        return assemble(
+            text=text, name_status=status, numstat=numstat, message=artifact.commit_message,
+            replies=replies, off_limits=self.off_limits, diff_bytes=self.diff_bytes,
+        )  # fmt: skip
+
+    @staticmethod
+    def _git(git: HardenedGit, sub: str, args: list[str], cap: int | None = None) -> bytes:
+        result: Result = git.run(sub, args, max_output=cap)
+        if not result.ok:
+            why = "output over the limit" if result.overflow else f"exit {result.returncode}"
+            raise _Fail(f"git {sub} failed ({why})")
+        return result.stdout.encode("utf-8", "surrogateescape")
+
+    @staticmethod
+    def _check_extract(
+        done: Result, clean_root: str, changed: Sequence[str], deleted: Sequence[str]
+    ) -> list[str]:
+        """wtctl's own report against review-respond's lists: it wrote exactly the changed paths
+        into the clean checkout it was told to and deleted only listed paths. Returns the deleted
+        paths that existed (the others are ``absent`` and are not staged)."""
+        doc = _doc(done.json)
+        written, gone = doc.get("written"), doc.get("deleted")
+        if (
+            doc.get("dest") != clean_root
+            or not isinstance(written, list)
+            or not isinstance(gone, list)
+        ):
+            raise _Fail("wtctl extract reported another destination or an unreadable result")
+        wrote = [_doc(w).get("path") for w in written]  # pyright: ignore[reportUnknownVariableType]
+        if sorted(map(str, wrote)) != sorted(changed) or len(set(map(str, wrote))) != len(wrote):
+            raise _Fail("wtctl extract wrote paths other than the artifact's changed files")
+        existed: list[str] = []
+        seen: set[str] = set()
+        for item in gone:  # pyright: ignore[reportUnknownVariableType]
+            entry = _doc(item)
+            path, result = entry.get("path"), entry.get("result")
+            if path not in deleted or path in seen or result not in ("deleted", "absent"):
+                raise _Fail("wtctl extract deleted paths other than the artifact's deleted files")
+            seen.add(path)
+            if result == "deleted":
+                existed.append(path)
+        if seen != set(deleted):
+            raise _Fail("wtctl extract did not report every deleted file")
+        return existed

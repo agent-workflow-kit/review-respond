@@ -79,7 +79,16 @@ def test_the_default_list_catches_the_documented_families() -> None:
 
 @pytest.mark.parametrize(
     "path",
-    ['"quoted/path"', "back\\slash", "ctl\x01char", "tab\tchar", "", "new\nline", "del\x7f", "\x85"],
+    [
+        '"quoted/path"',
+        "back\\slash",
+        "ctl\x01char",
+        "tab\tchar",
+        "",
+        "new\nline",
+        "del\x7f",
+        "\x85",
+    ],
 )
 def test_a_path_the_matcher_cannot_trust_fails_closed(path: str) -> None:
     assert OffLimits(["nothing/matches/this"]).matches(path) is True
@@ -133,7 +142,7 @@ def test_a_non_utf8_path_is_decoded_lossily_not_dropped() -> None:
 
 
 def test_numstat_parses_counts_and_binary_dashes() -> None:
-    raw = b"3\t1\tsrc/a.py\0-\t-\timg.png\0" b"0\t7\tdel.txt\0"
+    raw = b"3\t1\tsrc/a.py\0-\t-\timg.png\00\t7\tdel.txt\0"
     assert parse_numstat(raw) == [
         NumstatEntry(3, 1, "src/a.py"),
         NumstatEntry(None, None, "img.png"),
@@ -143,7 +152,15 @@ def test_numstat_parses_counts_and_binary_dashes() -> None:
 
 @pytest.mark.parametrize(
     "raw",
-    [b"3\t1\tx", b"3\t1\0", b"a\tb\tc\0", b"-\t2\tc\0", b"3\t1\t\0", b"1\t2\t3\t4\0", b"01\t2\tp\0"],
+    [
+        b"3\t1\tx",
+        b"3\t1\0",
+        b"a\tb\tc\0",
+        b"-\t2\tc\0",
+        b"3\t1\t\0",
+        b"1\t2\t3\t4\0",
+        b"01\t2\tp\0",
+    ],
 )
 def test_a_malformed_numstat_is_refused(raw: bytes) -> None:
     with pytest.raises(DiffParseError):
@@ -210,7 +227,11 @@ def test_a_long_added_line_is_flagged_with_its_path_and_diff_line() -> None:
 def test_a_long_removed_or_context_line_is_not_flagged() -> None:
     text = (
         b"diff --git a/a.py b/a.py\nindex 1..2 100644\n--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,2 @@\n"
-        + b"-" + b"y" * 5000 + b"\n " + b"z" * 5000 + b"\n+ok\n"
+        + b"-"
+        + b"y" * 5000
+        + b"\n "
+        + b"z" * 5000
+        + b"\n+ok\n"
     )
     assert flags_of(text=text) == ()
 
