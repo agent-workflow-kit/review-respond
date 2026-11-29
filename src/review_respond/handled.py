@@ -11,8 +11,8 @@ directory, cut to ``MAX_STORED_BODY_BYTES``. Text leaves this module only throug
 
 Seams owned by later issues:
 
-- TODO(#29): ``record_open`` tells whether a record (a pending confirmation) of the PR is open; the
-  default says none, because the records table does not exist yet.
+- ``record_open`` tells whether a record (a pending confirmation) of the PR is open
+  (``pending.record_open``); a caller that passes none gets "none open" (``check`` passes it).
 - ``due.py`` reads ``body_seen_at`` (the settle timestamp) of the eligible unhandled records;
   nothing here decides when a PR is due.
 - TODO(#18), TODO(#23): the round code calls ``deliver`` (the job selecting comments into a

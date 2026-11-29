@@ -327,6 +327,98 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         WHEN NEW.throwaway_id != OLD.throwaway_id OR NEW.round != OLD.round OR NEW.role != OLD.role
         BEGIN SELECT RAISE(ABORT, 'a throwaway cleanup keeps its id, round and role'); END""",
     ),
+    (
+        # The pending record (#29): one per round, `rp-` plus 8 base32 characters. The text it
+        # keeps (the diff, the commit message, each reply body) is in stored files named by their
+        # sha256 under the record's own directory (`files/<id>/`); the row holds the hashes. The
+        # lists are JSON arrays of strings (`flags`: of {where, cause, line}). `diff_sha256` is
+        # null for a record with no diff (then `diff_file_sha256` is null too). Times are epoch
+        # seconds. At most one record of a PR is open (`pending`, `pushing` or `pushed`).
+        """CREATE TABLE records (
+            id TEXT PRIMARY KEY CHECK (length(id) = 11 AND id GLOB
+                'rp-[a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7][a-z2-7]'),
+            pr TEXT NOT NULL REFERENCES prs (pr),
+            round TEXT NOT NULL UNIQUE REFERENCES rounds (id),
+            repo TEXT NOT NULL,
+            head_sha TEXT NOT NULL,
+            head_ref TEXT NOT NULL,
+            base_ref TEXT NOT NULL,
+            agent_id TEXT,
+            throwaway_id TEXT,
+            changed_files TEXT NOT NULL CHECK (json_valid(changed_files)),
+            deleted_files TEXT NOT NULL CHECK (json_valid(deleted_files)),
+            message_sha256 TEXT NOT NULL CHECK (length(message_sha256) = 64),
+            diff_sha256 TEXT CHECK (diff_sha256 IS NULL OR length(diff_sha256) = 64),
+            diff_file_sha256 TEXT CHECK (diff_file_sha256 IS NULL OR length(diff_file_sha256) = 64),
+            content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64),
+            diff_files INTEGER NOT NULL CHECK (diff_files >= 0),
+            diff_additions INTEGER NOT NULL CHECK (diff_additions >= 0),
+            diff_deletions INTEGER NOT NULL CHECK (diff_deletions >= 0),
+            flags TEXT NOT NULL CHECK (json_valid(flags)),
+            no_reply_comment_ids TEXT NOT NULL CHECK (json_valid(no_reply_comment_ids)),
+            removed_line_count INTEGER NOT NULL DEFAULT 0 CHECK (removed_line_count >= 0),
+            commit_shas TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(commit_shas)),
+            commit_sha TEXT,
+            moved_head TEXT,
+            clean_throwaway_id TEXT,
+            push_started_at REAL,
+            redone_at REAL,
+            edited INTEGER NOT NULL DEFAULT 0 CHECK (edited IN (0, 1)),
+            state TEXT NOT NULL CHECK (state IN ('pending', 'pushing', 'pushed', 'done',
+                'rejected', 'expired', 'closed')),
+            rev INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            expires_at REAL NOT NULL,
+            ended_at REAL,
+            CHECK ((diff_sha256 IS NULL) = (diff_file_sha256 IS NULL)),
+            CHECK (state NOT IN ('done', 'rejected', 'expired', 'closed') OR ended_at IS NOT NULL)
+        ) WITHOUT ROWID""",
+        "CREATE UNIQUE INDEX records_one_open ON records (pr)"
+        " WHERE state IN ('pending', 'pushing', 'pushed')",
+        # Replies in record order (`position`). `body_sha256` names the stored body file.
+        """CREATE TABLE record_replies (
+            record TEXT NOT NULL REFERENCES records (id) ON DELETE CASCADE,
+            position INTEGER NOT NULL CHECK (position >= 0),
+            comment_id TEXT NOT NULL,
+            thread_id TEXT,
+            body_sha256 TEXT NOT NULL CHECK (length(body_sha256) = 64),
+            dedupe_key TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'posted',
+                'skipped', 'dropped', 'failed', 'unknown')),
+            status_reason TEXT CHECK (status_reason IS NULL OR status_reason IN ('comment_deleted',
+                'thread_resolved', 'comment_edited', 'vetoed', 'escalated', 'host_error')),
+            threaded INTEGER CHECK (threaded IN (0, 1)),
+            rev INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (record, position),
+            UNIQUE (record, comment_id)
+        ) WITHOUT ROWID""",
+        # The record state table, kept by the database as well as by pending.py: states only
+        # move along the table's transitions, and a record that ended keeps its content. A
+        # `rejected` or `expired` record may still get `redone_at` (one `reject --redo`).
+        """CREATE TRIGGER records_state_moves BEFORE UPDATE ON records
+        WHEN NEW.state != OLD.state AND NOT (
+            (OLD.state = 'pending' AND NEW.state IN ('pushing', 'pushed', 'rejected', 'expired',
+                'closed'))
+            OR (OLD.state = 'pushing' AND NEW.state IN ('pushed', 'pending'))
+            OR (OLD.state = 'pushed' AND NEW.state = 'done'))
+        BEGIN SELECT RAISE(ABORT, 'a record state follows the record state table'); END""",
+        """CREATE TRIGGER records_origin_is_immutable BEFORE UPDATE ON records
+        WHEN NEW.id != OLD.id OR NEW.pr != OLD.pr OR NEW.round != OLD.round
+            OR NEW.repo != OLD.repo OR NEW.head_sha != OLD.head_sha OR NEW.head_ref != OLD.head_ref
+            OR NEW.base_ref != OLD.base_ref OR NEW.agent_id IS NOT OLD.agent_id
+            OR NEW.throwaway_id IS NOT OLD.throwaway_id OR NEW.changed_files != OLD.changed_files
+            OR NEW.deleted_files != OLD.deleted_files OR NEW.diff_sha256 IS NOT OLD.diff_sha256
+            OR NEW.diff_file_sha256 IS NOT OLD.diff_file_sha256
+            OR NEW.created_at != OLD.created_at OR NEW.expires_at != OLD.expires_at
+        BEGIN SELECT RAISE(ABORT, 'a record keeps its origin, files and diff'); END""",
+        """CREATE TRIGGER records_ended_keep_content BEFORE UPDATE ON records
+        WHEN OLD.state IN ('done', 'rejected', 'expired', 'closed')
+            AND (NEW.state != OLD.state OR NEW.content_sha256 != OLD.content_sha256
+                 OR NEW.message_sha256 != OLD.message_sha256 OR NEW.edited != OLD.edited
+                 OR NEW.ended_at IS NOT OLD.ended_at OR NEW.commit_sha IS NOT OLD.commit_sha
+                 OR (OLD.redone_at IS NOT NULL AND NEW.redone_at IS NOT OLD.redone_at))
+        BEGIN SELECT RAISE(ABORT, 'a record that ended keeps its content'); END""",
+    ),
 )
 SCHEMA_VERSION: int = len(MIGRATIONS)
 

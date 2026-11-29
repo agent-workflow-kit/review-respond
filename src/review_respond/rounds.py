@@ -21,10 +21,10 @@ Seams owned by later issues:
   reads that count and never writes it.
 - TODO(#24): job placement, the queued reconcile (``reconcile_lost`` is its write) and the
   finalizer (``finish_run`` is its write); ``show``'s ``finalize`` member stays null until then.
-- TODO(#29): ``to_pending(extra=...)`` runs the pending record's insert in the transaction;
-  ``settle_pending`` is called inside the record's transaction; ``round_facts.record_open`` is
-  derived from the round state ``pending`` (a round stays pending while its record is pending,
-  pushing or pushed) until the records table exists.
+- ``to_pending(extra=...)`` runs the pending record's insert (``pending.insert_record``) in the
+  transaction; ``settle_pending`` is called inside the record's transaction (TODO(#31):
+  ``end_record``); ``round_facts.record_open`` reads the records table and also counts a round
+  that is ``pending`` (a round stays pending while its record is pending, pushing or pushed).
 - TODO(#37): ``post-pending`` and ``post-attention`` (``escalated``, ``failed``, ``job_lost``,
   the third ``read_failed``) are queued by the ``extra`` step of the ending transition
   (``to_escalated``, ``to_failed``, ``to_canceled``, ``finish_run``, ``reconcile_lost``,
@@ -59,6 +59,7 @@ from .outcomes import (
     RunEnd,
     map_run_end,
 )
+from .pending import open_record_id
 from .store import Lease, cas_update, pr_digest, pr_lease_key, round_lease_key
 
 TERMINAL_STATES: Final = frozenset(
@@ -202,7 +203,8 @@ def list_rounds(conn: sqlite3.Connection, pr: str) -> list[RoundRow]:
 
 def round_facts(conn: sqlite3.Connection, pr: str) -> due.RoundFacts:
     """What the due rule and the PR state need from the rounds table. ``record_open`` is true
-    while a round of the PR is ``pending`` (TODO(#29): from the records table); ``agent_busy`` is
+    while the PR has a record that is pending, pushing or pushed, or a ``pending`` round (the two
+    go together; either one alone is still an open confirmation); ``agent_busy`` is
     the last observation of the base agent (``prs.agent_busy``, written by ``resolve_base``)."""
     queued, running, counted, pending = conn.execute(
         "SELECT coalesce(sum(state = 'queued'), 0), coalesce(sum(state = 'running'), 0),"
@@ -221,7 +223,7 @@ def round_facts(conn: sqlite3.Connection, pr: str) -> due.RoundFacts:
         queued=queued > 0,
         running=running > 0,
         counted=counted,
-        record_open=pending > 0,
+        record_open=pending > 0 or open_record_id(conn, pr) is not None,
         agent_busy=bool(busy and busy[0]),
     )
 
@@ -727,7 +729,7 @@ class Rounds:
     def to_pending(self, round_id: str, *, extra: RecordStep | None = None) -> Transition:
         """The run ended ``done``, the artifact validated and the stored diff was built: the
         delivered comments are handled and ``extra`` (the pending record's insert) runs in the
-        same transaction. TODO(#29), TODO(#37): the record and ``post-pending``."""
+        same transaction. TODO(#37): ``post-pending``."""
         return self._run(round_id, frozenset({"running"}), lambda c, r: self._pending(c, r, extra))
 
     def to_escalated(
@@ -815,7 +817,8 @@ class Rounds:
     def settle_pending(self, conn: sqlite3.Connection, round_id: str, to: str) -> bool:
         """``settle_pending`` with the lease's clock; it logs the ``round_state`` event when it
         changed the round (the caller's transaction is the one that commits it).
-        TODO(#29): re-verify: terminal round implies terminal record (see the function below)."""
+        The caller (``end_record``, TODO(#31)) ends the record and settles the round in one
+        transaction."""
         if not settle_pending(conn, round_id, to, now=self._now()):
             return False
         row = get_round(conn, round_id)
@@ -829,9 +832,9 @@ def settle_pending(conn: sqlite3.Connection, round_id: str, to: str, *, now: flo
     inside the record's own transaction (the caller holds the lease that transaction checked and
     gives its clock's ``now``; ``Rounds.settle_pending`` does both). False when the round is not
     pending (nothing is written).
-    TODO(#29): re-verify: terminal round implies terminal record (pushing/pending record keeps
-    the round pending); #29 must end the record and settle the round in one transaction and
-    re-check the cleanup selection (``cleanup.py`` selects throwaways by round state).
+    A round stays ``pending`` while its record is pending, pushing or pushed, so the record's end
+    and this settle are one transaction (TODO(#31): ``end_record``); ``cleanup.py`` also checks
+    the records table before it removes anything.
     """
     if to not in SETTLED_BY_RECORD:
         raise ValueError("a pending round ends confirmed, rejected, expired or closed")

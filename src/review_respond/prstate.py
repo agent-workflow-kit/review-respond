@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
 
-from . import due, rounds
+from . import due, pending, rounds
 from .audit import format_ts
 from .config import Config
 from .detect import StoredPr, get_pr
@@ -53,8 +53,8 @@ class Derived:
 
 
 def derive(conn: sqlite3.Connection, config: Config, pr: str, now: float) -> Derived:
-    """The derived state of a stored PR. `RoundFacts` come from the rounds table; TODO(#29): the
-    open record comes from the records table; `agent_busy` is the stored observation."""
+    """The derived state of a stored PR. `RoundFacts` come from the rounds and records tables
+    (`rounds.round_facts`); `agent_busy` is the stored observation."""
     inputs = due.load_inputs(conn, config, pr, now=now, facts=rounds.round_facts(conn, pr))
     state, reason = due.derive_state(inputs)
     return Derived(state, reason, inputs)
@@ -96,7 +96,7 @@ def pr_object(
         "base_agent": base or None,
         "rounds": rounds.count_rounds(conn, stored.pr),
         **counts(conn, stored.pr),
-        "pending_id": None,  # TODO(#29): the records table
+        "pending_id": pending.open_record_id(conn, stored.pr),
         "updated": host_ts(stored.updated_at),
     }
 

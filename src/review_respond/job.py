@@ -12,10 +12,11 @@ Boundaries (what this module does not do):
   ``Job`` is written so the finalizer can reuse ``finish_run_end``/``check_done`` later.
 - A run that ended ``done`` with a valid artifact builds the stored diff (``check_done``, via
   ``diffstore.DiffStage``: a clean checkout, ``extract``, hardened ``add`` and ``diff --cached``);
-  ``empty_result`` and ``diff_failed`` end the round ``failed``. The pending record, comments
-  ``handled``, round ``pending`` and ``post-pending`` (TODO(#29), TODO(#37)) are the next issues'.
-  Until then the round stays ``running`` with its comments ``delivered``; the job removes its
-  prompt and profile files.
+  ``empty_result`` and ``diff_failed`` end the round ``failed``. Otherwise the stored files, the
+  pending record, the comments ``handled`` and the round ``pending`` are one transaction
+  (``Rounds.to_pending`` with ``pending.insert_record``); then the round throwaway gets the
+  ``pending=<id>`` label (best effort). The round no longer runs, so the finalizer never repeats
+  the stage. ``post-pending`` is TODO(#37). The job removes its prompt and profile files.
 - ``post-attention`` and the other hooks are TODO(#37) (the ``extra`` step of each ending
   transition).
 - Throwaway removal and the fork marks of an ended round are ``cleanup.py`` (#26): the job runs
@@ -48,7 +49,7 @@ from types import FrameType
 from typing import Any, Final
 
 from . import deps, labels, lineage
-from .artifact import FrozenRef, check_path_state, validate_artifact
+from .artifact import Artifact, FrozenRef, check_path_state, validate_artifact
 from .audit import LogWriter
 from .cleanup import Cleanup
 from .config import Config, default_config_path
@@ -58,6 +59,7 @@ from .durations import parse_duration
 from .errors import CliError
 from .gateway import AgentSpawn, Gateway, GatewayError, Result
 from .handled import HandledSet, body_digest
+from .pending import insert_record, new_unused_record_id, store_files
 from .outcomes import STOP_REASONS, RunEnd, map_run_end
 from .output import Context, Outcome
 from .placement import remove_output
@@ -284,7 +286,6 @@ class Job:
         self._note: str | None = None
         self.pr = ""
         self.repo = ""
-        self.stored: StoredDiff | None = None  # TODO(#29): the record takes it from here
 
     @classmethod
     def adopt(
@@ -915,7 +916,7 @@ class Job:
     def check_done(self, end: RunEnd, shown: ShownRun | None) -> int:
         """``finish_round`` for a run that ended ``done`` (the finalizer's too): leave a live
         agent to the finalizer, validate the artifact; a failure ends the round, a valid artifact
-        builds the stored diff (module docstring: TODO(#29) for the record)."""
+        builds the stored diff and records it (``_record_pending``)."""
         outcome = end.outcome
         if outcome is None and shown is not None and shown.last is not None:
             outcome = _text(shown.last.get("outcome"))
@@ -952,8 +953,6 @@ class Job:
         if artifact is None or self.root is None:
             self._warn("root_unknown")
             return self._failed_internal()
-        # TODO(#29): the finalizer calls this again for every pass of a done round; #29 must
-        # persist the stage result (the stored diff and its record) and drop that re-run.
         outcome = DiffStage(
             wtctl=self.gw.wtctl,
             git_gateway=self.spawn_gw,
@@ -978,15 +977,61 @@ class Job:
             return self.finish(
                 dataclasses.replace(end, artifact_failure=outcome.failure, detail=outcome.detail)
             )
-        # TODO(#29): store ``outcome.stored`` (text under the record's directory, sha256, stats,
-        # flags), then to_pending with the pending record in one transaction; then label the
-        # throwaway ``pending=<id>``. Until then nothing is kept and the stage runs again in the
-        # finalizer (it is idempotent; the clean checkout is already removed).
-        # TODO(#37): post-pending. Until then the round stays running, comments delivered.
-        self.stored = outcome.stored
+        assert outcome.stored is not None
+        return self._record_pending(row, artifact, outcome.stored)
+
+    def _record_pending(self, row: RoundRow, artifact: Artifact, stored: StoredDiff) -> int:
+        """Store the files, then one transaction: the pending record, the delivered comments
+        ``handled``, the round ``pending``; then label the round throwaway ``pending=<id>``.
+        A failure removes the record's files (nothing names them) and propagates."""
+        ttl = parse_duration(self.cfg.pending_ttl, flag="pending_ttl").total_seconds()
+        record_id = new_unused_record_id(self.store.conn)
+        try:
+            files = store_files(self.state, record_id, stored, artifact)
+            moved = self.rounds.to_pending(
+                self.rid,
+                extra=lambda conn, now_row: insert_record(
+                    conn,
+                    record_id=record_id,
+                    round_id=self.rid,
+                    repo=self.repo,
+                    artifact=artifact,
+                    stored=stored,
+                    files=files,
+                    delivered=now_row.comment_ids,
+                    ttl_seconds=ttl,
+                    now=float(self.store.clock.now().timestamp()),
+                ),
+            )
+        except BaseException:
+            self._drop_record_files(record_id)
+            raise
         self.agent_done = True
-        self._warn("artifact_validated")
+        if not moved.changed:
+            self._drop_record_files(record_id)
+            self._warn("pending_not_recorded")
+            return 0
+        self._warn("pending_recorded")
+        self._label_pending(row, record_id)
         return 0
+
+    def _drop_record_files(self, record_id: str) -> None:
+        try:
+            self.state.delete_owner_files(record_id)
+        except CliError:
+            self._warn("record_files_left")
+
+    def _label_pending(self, row: RoundRow, record_id: str) -> None:
+        label = labels.pending_label(record_id)
+        if row.throwaway_id is None or label is None:
+            return
+        try:
+            result = self.gw.wtctl.label_add(row.throwaway_id, [label], actor=ACTOR)
+        except GatewayError:
+            self._warn("pending_label_failed")
+            return
+        if not result.ok:
+            self._warn("pending_label_failed")
 
 
 def handle(ctx: Context, args: argparse.Namespace) -> Outcome:

@@ -19,7 +19,7 @@ through the job, the finalizer or the queued reconcile) and exits 12 ``lower_fai
 
 The sweep (``check`` housekeeping) calls the same function with the actor ``auto:review-respond``
 and the reason ``pr_closed``. TODO(#37): ``post-attention`` ``pr_closed`` once per ended round;
-TODO(#29): the pending record of a closed PR is ended by ``end_record``, not here.
+TODO(#31): the pending record of a closed PR is ended by ``end_record``, not here.
 """
 
 from __future__ import annotations

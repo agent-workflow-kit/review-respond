@@ -22,9 +22,8 @@ the record is confirmed).
 Seams: TODO(#37): the ``post-attention`` ``failed`` / ``job_lost`` / ``escalated`` events of the
 ending transitions (``extra=``); the cleanup of throwaways and forks of an ended round is
 ``cleanup.py`` (#26), which ``check`` runs after the finalizer (``show`` leaves it to the next
-``check``); TODO(#29): ``Job.check_done`` builds the stored diff (#28) and leaves a round
-with a valid artifact ``running`` until the pending record exists (the stage runs again on
-every pass).
+``check``). ``Job.check_done`` builds the stored diff (#28) and records it: a done round with a
+valid artifact becomes ``pending`` in one transaction, so a later pass never runs the stage again.
 """
 
 from __future__ import annotations
@@ -291,13 +290,12 @@ class Finalizer:
                 self._step(row.id, "left_running")
                 return  # nothing is decided: the next pass asks again
             job.root = root if found == "ok" else GONE_ROOT
-            # TODO(#29): this re-runs the whole diff stage (network clean checkout, extract, git,
-            # remove) on every pass for a done round; #29 must persist the stage result and
-            # remove the re-run.
+            # the diff stage runs once: the round leaves ``running`` with its record (a pass
+            # that finds the round pending never gets here)
             job.check_done(end, shown)
             state = self._state(row.id)
             if state == "running":
-                self._step(row.id, "left_running")  # TODO(#29): the record
+                self._step(row.id, "left_running")  # the run is not over (or the stage failed softly)
             elif state == "pending":
                 self._step(row.id, "pending_recorded")
             else:

@@ -57,6 +57,11 @@ def throwaway_labels(*, role: str, round_id: str, pending_id: str | None = None)
     return _build(items)
 
 
+def pending_label(pending_id: str) -> Label | None:
+    """The ``pending=<id>`` label of a round throwaway once its record exists."""
+    return ("pending", pending_id) if value_ok(pending_id) else None
+
+
 def job_labels(*, pr: str, round_id: str) -> LabelSet:
     return _build([("pr", pr), ("round", round_id), ("owner", OWNER)])
 
