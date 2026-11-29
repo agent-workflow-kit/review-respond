@@ -325,8 +325,8 @@ def test_a_job_whose_round_ends_pending_cleans_nothing(job_scene: Scene) -> None
     happy(job_scene)
     job_scene.job()
     assert job_scene.round()["state"] == "pending"
-    # the cleanup removes nothing of the pending round (its record is open); the only remove is the diff stage's own
-    # clean checkout, and nothing is listed
+    # the cleanup removes nothing of the pending round (its record is open); the only remove
+    # is the diff stage's own clean checkout, and nothing is listed
     removes = job_scene.calls("wtctl", "remove")
     assert [c.positionals["selector"] for c in removes] == ["wt-cleanaa2"]
     assert job_scene.calls("wtctl", "list") == []
