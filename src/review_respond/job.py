@@ -1037,6 +1037,10 @@ class Job:
             self._warn("pending_not_recorded")
             return 0
         self._warn("pending_recorded")
+        self.log.emit(
+            "pending_state",
+            {"pending": record_id, "from": None, "to": "pending", "reason": "recorded"},
+        )
         self._label_pending(row, record_id)
         return 0
 

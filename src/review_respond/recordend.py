@@ -131,6 +131,32 @@ def end_record(
     return Ended(True, after)
 
 
+def note_moved(lease: Lease, record_id: str, head_sha: str) -> bool:
+    """``remote_moved`` of ``check``: store ``head_sha`` as the record's ``moved_head`` when the
+    PR's head differs from the record's, from the last head noted and from every commit of ours
+    (``commit_shas``), for a ``pending`` record that has a diff. True when it was stored: the
+    caller then raises ``post-attention`` ``remote_moved`` (TODO(#37)), once per new head."""
+    store = lease.store
+    first = get_record(store.conn, record_id)
+    if first is None:
+        raise CliError("not_found", "no pending record matches")
+    if lease.key != pr_lease_key(pr_digest(first.pr)):
+        raise ValueError("the lease is not the record's PR lease")
+    with lease.transaction() as conn:
+        rec = get_record(conn, record_id)
+        assert rec is not None
+        if (
+            rec.state != "pending"
+            or rec.diff_sha256 is None
+            or head_sha in (rec.head_sha, rec.moved_head, *rec.commit_shas)
+        ):
+            return False
+        return cas_update(
+            conn, "records", "id", rec.id, rec.rev, {"moved_head": head_sha},
+            where={"state": "pending"},
+        )  # fmt: skip
+
+
 def _cleanup(cleanup: _Cleanup, lease: Lease, pr: str, log: Any) -> None:
     try:
         cleanup.run_pr(lease, pr)

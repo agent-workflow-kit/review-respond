@@ -74,6 +74,20 @@ def test_replies_with_no_change_are_not_empty_result(scene: Scene) -> None:
     assert scene.round()["state"] == "pending"
 
 
+def test_recording_the_pending_record_logs_its_first_pending_state_event(
+    scene: Scene,
+) -> None:
+    from tests.test_check import log_events
+
+    prepare(scene, good_artifact(), label=True, extracted={"src/app.py": "x = 0\n"})
+    assert scene.job() == 0
+    record_id = scene.sql("SELECT id FROM records")[0][0]
+    events = [e for e in log_events(scene.world) if e["event"] == "pending_state"]
+    assert [(e["pending"], e["from"], e["to"], e["reason"]) for e in events] == [
+        (record_id, None, "pending", "recorded")
+    ]
+
+
 def test_a_refused_extract_fails_the_round_diff_failed_and_removes_the_clean_checkout(
     scene: Scene,
 ) -> None:
