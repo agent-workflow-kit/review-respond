@@ -3,13 +3,16 @@ JSON lines, whole records only, merged by time, read-only."""
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from review_respond import exportcmd, output
 from review_respond.audit import MAX_READ_LINE, LogWriter, open_jsonl_files
 from review_respond.cli import main
 from review_respond.store import open_state_dir
@@ -221,3 +224,73 @@ def test_an_invalid_config_makes_export_exit_2(
     code = main(["export", "--json", "--config", str(config)])
     out, _ = capsys.readouterr()
     assert code == 2 and json.loads(out)["error"]["code"] == "config_invalid"
+
+
+def test_a_number_that_cannot_be_written_back_is_a_skipped_line(
+    state: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    put(
+        state / "log.jsonl",
+        LOG_1,
+        b'{"ts":"2026-01-01T10:30:00Z","x":1e999,"marker":"inf"}',
+        LOG_2,
+    )
+    code, out, err = run(capsys)
+    assert code == 0 and markers(out) == ["log-1", "log-2"]
+    assert "skipped 1 unreadable line(s)" in err
+    code, out, _ = run(capsys, "--json")
+    assert code == 0 and [r["marker"] for r in json.loads(out)] == ["log-1", "log-2"]
+
+
+def test_each_line_is_parsed_once_in_both_modes(
+    state: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    put(state / "audit.jsonl", AUDIT_1, AUDIT_2)
+    put(state / "log.jsonl", LOG_1, LOG_2)
+    real = json.loads
+    parsed: list[str] = []
+
+    def counting(text: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(text, str) and '"marker"' in text:
+            parsed.append(text)
+        return real(text, *args, **kwargs)
+
+    monkeypatch.setattr(exportcmd.json, "loads", counting)
+    assert run(capsys)[0] == 0
+    assert len(parsed) == 4
+    parsed.clear()
+    assert run(capsys, "--json")[0] == 0
+    assert len(parsed) == 4
+
+
+def test_the_records_are_a_stream_not_a_list(state: Path) -> None:
+    put(state / "log.jsonl", LOG_1)
+    audit, log = open_jsonl_files(open_state_dir())
+    try:
+        records, readers = exportcmd.export_records(audit, log, None)
+        is_stream = inspect.isgenerator(records)
+        lines = [text for text, _ in records]
+        assert is_stream and len(lines) == 1 and sum(r.skipped for r in readers) == 0
+    finally:
+        log.close()
+        audit.close()
+
+
+def test_a_closed_reader_ends_the_plain_output_quietly(
+    state: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    put(state / "log.jsonl", b"not json", LOG_1, LOG_2)
+
+    class Closed:
+        def write(self, _text: str) -> int:
+            raise BrokenPipeError
+
+        def flush(self) -> None:
+            raise BrokenPipeError
+
+    silenced: list[int] = []
+    monkeypatch.setattr(output, "_silence_stdout", lambda: silenced.append(1))
+    monkeypatch.setattr(sys, "stdout", Closed())
+    code = main(["export"])
+    _, err = capsys.readouterr()
+    assert code == 0 and silenced and err == ""

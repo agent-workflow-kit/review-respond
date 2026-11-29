@@ -10,7 +10,8 @@ finished and old, in this order, never touching live work:
    something nobody recorded). The throwaway of a terminal round that the round never recorded
    (a job killed between ``wtctl create`` and recording it) goes the same way.
 2. Terminal records (``done``, ``rejected``, ``expired``, ``closed``) that ended before the cutoff,
-   their replies (cascade) and their stored files.
+   their replies (cascade) and their stored files. A record stays while the wtctl list was not read
+   completely or a listed throwaway (not removed by this run) names it or its round.
 3. Terminal rounds that ended before the cutoff, of closed or merged PRs only (a round of an open PR
    is the PR's round count and number sequence: it stays), once their record, fork and throwaways
    are gone; their stored files and cleanup rows go with them.
@@ -142,6 +143,7 @@ class _Prune:
         self.removed_wt: set[str] = set()
         self.live_wt: set[str] | None = None  # None: the list was not read (nothing is known)
         self.live_by_round: dict[str, set[str]] = {}
+        self.live_by_pending: dict[str, set[str]] = {}
         self._started = 0.0
 
     @property
@@ -196,6 +198,7 @@ class _Prune:
 
     def _throwaways(self) -> None:
         if self.wtctl is None:
+            self.live_wt = set()  # no wtctl handle (a test rig): no throwaway to wait for
             return
         if self.conn.execute("SELECT 1 FROM rounds LIMIT 1").fetchone() is None:
             self.live_wt = set()  # nothing recorded: no round can name or be named by a throwaway
@@ -227,9 +230,14 @@ class _Prune:
             round_label = _label_value(rec.get("labels"), "round")  # pyright: ignore[reportUnknownMemberType]
             if round_label is not None:
                 self.live_by_round.setdefault(round_label, set()).add(wt)
+            pending_label = _label_value(rec.get("labels"), "pending")  # pyright: ignore[reportUnknownMemberType]
+            if pending_label is not None:
+                self.live_by_pending.setdefault(pending_label, set()).add(wt)
             candidates.append((wt, rec))  # pyright: ignore[reportUnknownArgumentType]
         if len(listed) <= MAX_LISTED:
             self.live_wt = live  # a complete list: what it does not hold is gone
+        # wtctl lists the newest first: the oldest go first, so a backlog drains from its end
+        candidates.sort(key=lambda item: self._created(item[1]))
         self._started = _monotonic()
         warned = 0
         stop = False
@@ -254,6 +262,16 @@ class _Prune:
                 self.report.add("throwaway", wt, "skipped", "deferred")
                 continue
             stop = self._remove(wt, timeout)
+
+    def _created(self, rec: dict[str, Any]) -> float:
+        """The creation time of a wtctl record for ordering; unreadable ones sort last."""
+        created = rec.get("created")
+        if isinstance(created, str):
+            try:
+                return parse_rfc3339(created).timestamp()
+            except CliError:
+                pass
+        return float("inf")
 
     def _judge(self, wt: str, rec: dict[str, Any]) -> str | None:
         """None when the throwaway may be removed, else the reason it is skipped."""
@@ -359,11 +377,14 @@ class _Prune:
 
     def _records(self) -> None:
         found = self.conn.execute(
-            f"SELECT id FROM records WHERE state IN ({_TERMINAL_RECORD_SQL}) AND ended_at < ?"
-            " ORDER BY ended_at, id LIMIT ?",
+            f"SELECT id, round FROM records WHERE state IN ({_TERMINAL_RECORD_SQL})"
+            " AND ended_at < ? ORDER BY ended_at, id LIMIT ?",
             (self.cutoff, MAX_ITEMS),
         ).fetchall()
-        for (record_id,) in found:
+        for record_id, round_id in found:
+            if self._throwaway_holds(record_id, round_id):
+                self.report.add("pending", record_id, "skipped", "throwaway_pending")
+                continue
             if self.lease is None:
                 self.planned_records.add(record_id)
                 self.report.add("pending", record_id, "would_delete")
@@ -379,6 +400,15 @@ class _Prune:
                 self._drop_files(record_id)
                 self.report.add("pending", record_id, "deleted")
 
+    def _throwaway_holds(self, record_id: str, round_id: str) -> bool:
+        """A throwaway that names the record (``pending=``) or its round may still exist, or the
+        list was not read completely so none can be ruled out: the record stays, because the next
+        run could not tell that throwaway from one nobody recorded."""
+        if self.live_wt is None:
+            return True
+        named = self.live_by_pending.get(record_id, set()) | self.live_by_round.get(round_id, set())
+        return bool(named - self.removed_wt)
+
     def _throwaways_settled(self, round_id: str, recorded: str | None) -> bool:
         """No throwaway of the round can still exist: each id it recorded has a final cleanup row
         or is gone (not in a complete wtctl list, or removed by this run), and no listed throwaway
@@ -391,7 +421,7 @@ class _Prune:
         pending = ids - final
         live = self.live_wt
         if live is None:
-            return not pending and recorded is not None
+            return False  # an unread or truncated list rules nothing out
         return not ((pending & live) - self.removed_wt) and not (
             self.live_by_round.get(round_id, set()) - self.removed_wt
         )
@@ -425,15 +455,24 @@ class _Prune:
                 continue
             self.lease.renew()
             with self.lease.transaction() as tx:
-                tx.execute("DELETE FROM forks WHERE round = ? AND state = 'torn_down'", (round_id,))
+                # the fork row must go first (it refers to the round), but only if the round goes
+                tx.execute("SAVEPOINT round_delete")
                 try:
+                    tx.execute(
+                        "DELETE FROM forks WHERE round = ? AND state = 'torn_down'", (round_id,)
+                    )
                     gone = tx.execute(
                         f"DELETE FROM rounds WHERE id = ? AND state IN ({_TERMINAL_SQL})"
-                        " AND ended_at < ?",
+                        " AND ended_at < ?"
+                        " AND pr IN (SELECT pr FROM prs WHERE host_state != 'open')"
+                        " AND NOT EXISTS (SELECT 1 FROM records WHERE round = rounds.id)",
                         (round_id, self.cutoff),
                     ).rowcount
                 except sqlite3.IntegrityError:
                     gone = 0  # something still refers to it: it stays
+                if not gone:
+                    tx.execute("ROLLBACK TO round_delete")  # the fork row stays with its round
+                tx.execute("RELEASE round_delete")
             if gone:
                 self._drop_files(round_id)
                 self.report.add("round", round_id, "deleted")
@@ -556,10 +595,13 @@ class _Prune:
         if self.state is None or self.lease is None:
             return
         try:
-            names = self.state.list_private_files(FILES_DIR, limit=MAX_DIRS)
+            names = self.state.list_private_files(FILES_DIR, limit=MAX_DIRS + 1)
         except (OSError, CliError, ValueError):
             self._warn("stored_files_left", FILES_DIR)
             return
+        if len(names) > MAX_DIRS:
+            names = names[:MAX_DIRS]  # sorted: the same directories first on every pass
+            self._warn("stored_files_truncated", FILES_DIR)
         for name in names:
             self.lease.renew()
             try:

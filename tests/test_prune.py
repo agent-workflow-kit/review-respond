@@ -711,6 +711,206 @@ def test_a_throwaway_that_stays_listed_keeps_its_round(
     assert ids(store, "rounds") == {R1}
 
 
+# ---- records and rounds that wait for their throwaways -----------------------------------------
+
+
+def wt_name(i: int) -> str:
+    """A well-formed throwaway id for ``i`` (base 26 letters, which wtctl ids allow)."""
+    letters = []
+    for _ in range(8):
+        i, rest = divmod(i, 26)
+        letters.append(chr(ord("a") + rest))
+    return "wt-" + "".join(letters)
+
+
+def iso_ago(hours: int) -> str:
+    return (NOW_DT - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def seed_record_and_round(store: Store) -> None:
+    add_pr(store)  # closed: the round may go with the record
+    add_round(store, R1, wt=WT1)
+    add_record(store, K1, R1)
+
+
+def test_a_record_is_kept_while_its_throwaway_stays_in_use(
+    store: Store, rig: Rig, fakes: Fakes
+) -> None:
+    seed_record_and_round(store)
+    script_list(fakes, record(WT1, R1, pending=K1, created=OLD_ISO))
+    script_remove(fakes, WT1, R1, exit=20, reason="in_use")
+    out = rig.run()
+    assert out["by"][("pending", K1)] == ("skipped", "throwaway_pending")
+    assert ids(store, "records") == {K1} and ids(store, "rounds") == {R1}
+
+
+def test_a_record_is_kept_while_a_throwaway_is_too_young_to_remove(
+    store: Store, rig: Rig, fakes: Fakes
+) -> None:
+    seed_record_and_round(store)
+    script_list(fakes, record(WT1, R1, pending=K1, created=YOUNG_ISO))
+    rig.run()
+    assert ids(store, "records") == {K1}
+
+
+def test_a_record_is_kept_when_the_throwaway_list_cannot_be_read(
+    store: Store, rig: Rig, fakes: Fakes
+) -> None:
+    seed_record_and_round(store)
+    fakes.script("wtctl", "list", json=wt_error("internal"), exit=1)
+    out = rig.run()
+    assert out["by"][("pending", K1)] == ("skipped", "throwaway_pending")
+    assert ids(store, "records") == {K1}
+
+
+def test_a_record_is_kept_when_the_throwaway_list_is_truncated(
+    store: Store, rig: Rig, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(prune_mod, "MAX_LISTED", 3)
+    seed_record_and_round(store)
+    script_list(fakes, *(record(wt_name(i), R1, pending=K1, created=YOUNG_ISO) for i in range(4)))
+    rig.run()
+    assert ids(store, "records") == {K1}
+
+
+def test_a_record_goes_once_its_throwaway_is_removed_in_the_same_run(
+    store: Store, rig: Rig, fakes: Fakes
+) -> None:
+    seed_record_and_round(store)
+    script_list(fakes, record(WT1, R1, pending=K1, created=OLD_ISO))
+    script_remove(fakes, WT1, R1)
+    out = rig.run()
+    assert out["by"][("pending", K1)] == ("deleted", None)
+    assert ids(store, "records") == set()
+
+
+def test_a_dry_run_keeps_the_record_a_live_throwaway_holds(
+    store: Store, rig: Rig, fakes: Fakes
+) -> None:
+    seed_record_and_round(store)
+    script_list(fakes, record(WT1, R1, pending=K1, created=YOUNG_ISO))
+    out = rig.run(dry=True)
+    assert out["by"][("pending", K1)] == ("skipped", "throwaway_pending")
+
+
+def test_the_next_run_after_an_in_use_throwaway_does_not_hit_an_unknown_throwaway(
+    store: Store, rig: Rig, fakes: Fakes
+) -> None:
+    seed_record_and_round(store)
+    script_list(fakes, record(WT1, R1, pending=K1, created=OLD_ISO))
+    script_remove(fakes, WT1, R1, exit=20, reason="in_use")
+    rig.run()
+    script_list(fakes, record(WT1, R1, pending=K1, created=OLD_ISO))
+    script_remove(fakes, WT1, R1)
+    out = rig.run()
+    assert out["warnings"] == []
+    assert out["by"][("throwaway", WT1)] == ("deleted", None)
+    assert ids(store, "records") == set() and ids(store, "rounds") == set()
+
+
+def test_a_round_is_kept_when_the_list_is_unreadable_even_with_final_cleanup_rows(
+    store: Store, rig: Rig, fakes: Fakes
+) -> None:
+    add_pr(store)
+    add_round(store, R1, wt=WT1)
+    sql(
+        store,
+        "INSERT INTO throwaway_cleanups (throwaway_id, round, role, state, updated_at)"
+        " VALUES (?, ?, 'round', 'removed', ?)",
+        WT1, R1, OLD,
+    )  # fmt: skip
+    fakes.script("wtctl", "list", json=wt_error("internal"), exit=1)
+    out = rig.run()
+    assert out["by"][("round", R1)] == ("skipped", "throwaway_pending")
+    assert ids(store, "rounds") == {R1}
+
+
+def test_a_round_is_kept_when_the_list_is_truncated_and_a_throwaway_carries_its_label(
+    store: Store, rig: Rig, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(prune_mod, "MAX_LISTED", 3)
+    add_pr(store)
+    add_round(store, R1, wt=WT1)
+    sql(
+        store,
+        "INSERT INTO throwaway_cleanups (throwaway_id, round, role, state, updated_at)"
+        " VALUES (?, ?, 'round', 'removed', ?)",
+        WT1, R1, OLD,
+    )  # fmt: skip
+    others = [record(wt_name(i), None, created=YOUNG_ISO) for i in range(3)]
+    script_list(fakes, record(WT2, R1, role="clean", created=YOUNG_ISO), *others)
+    rig.run()
+    assert ids(store, "rounds") == {R1}
+
+
+def test_a_truncated_list_removes_the_oldest_throwaways_first(
+    store: Store, rig: Rig, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(prune_mod, "MAX_LISTED", 3)
+    seed_terminal_round(store)
+    # wtctl lists the newest first: i hours old, so the highest index is the oldest
+    listed = [wt_name(i) for i in range(5)]
+    script_list(
+        fakes,
+        *(record(wt, R1, role="clean", created=iso_ago(30 + i)) for i, wt in enumerate(listed)),
+    )
+    for wt in listed[2:]:
+        script_remove(fakes, wt, R1)
+    rig.run()
+    assert remove_calls(fakes) == [listed[4], listed[3], listed[2]]
+
+
+def test_a_round_whose_fork_is_not_deletable_keeps_its_torn_down_fork_row(
+    store: Store, rig: Rig, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_pr(store)
+    add_round(store, R1)
+    add_fork(store, AG1, R1, "torn_down", updated=NEW)  # not old enough for its own step
+    script_list(fakes)
+    original = _Prune._throwaways_settled  # pyright: ignore[reportPrivateUsage]
+
+    def settled_then_a_record_appears(self: _Prune, round_id: str, recorded: str | None) -> bool:
+        found = original(self, round_id, recorded)
+        add_record(store, K1, R1, state="pending", ended=None)  # written after the checks
+        return found
+
+    monkeypatch.setattr(_Prune, "_throwaways_settled", settled_then_a_record_appears)
+    out = rig.run()
+    assert out["by"][("round", R1)] == ("skipped", "in_use")
+    assert ids(store, "forks", "agent_id") == {AG1}
+
+
+def test_a_round_whose_pr_reopened_after_the_checks_stays_with_its_fork_row(
+    store: Store, rig: Rig, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_pr(store)
+    add_round(store, R1)
+    add_fork(store, AG1, R1, "torn_down", updated=NEW)  # not old enough for its own step
+    script_list(fakes)
+    original = _Prune._throwaways_settled  # pyright: ignore[reportPrivateUsage]
+
+    def settled_then_the_pr_reopens(self: _Prune, round_id: str, recorded: str | None) -> bool:
+        found = original(self, round_id, recorded)
+        sql(store, "UPDATE prs SET host_state = 'open'")
+        return found
+
+    monkeypatch.setattr(_Prune, "_throwaways_settled", settled_then_the_pr_reopens)
+    out = rig.run()
+    assert out["by"][("round", R1)] == ("skipped", "in_use")
+    assert ids(store, "forks", "agent_id") == {AG1} and ids(store, "rounds") == {R1}
+
+
+def test_a_truncated_stored_directory_listing_is_a_warning(
+    store: Store, rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(prune_mod, "MAX_DIRS", 2)
+    for owner in (K1, K2, K3):
+        put_files(store, owner, "left by a crash", mtime=NOW - 2 * 3600)
+    out = rig.run(wtctl=False)
+    assert "stored_files_truncated" in out["warnings"]
+    assert [files_of(store, k) == [] for k in (K1, K2, K3)] == [True, True, False]
+
+
 # ---- stored files nobody names ------------------------------------------------------------------
 
 

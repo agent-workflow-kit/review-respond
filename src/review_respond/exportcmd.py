@@ -5,8 +5,9 @@ file of one JSON object per line; a line that is not one (a crashed writer's tor
 over ``MAX_READ_LINE`` bytes, a record without a valid ``ts``) is skipped and counted in one stderr
 warning, never printed, so the output is only whole records. The two files are merged by ``ts``
 (each file in its own order; a tie prints the audit record first). ``--since`` keeps the records
-whose ``ts`` is at or after the given time. Without ``--json`` each record is a line; with
-``--json`` the records are one array (``schemas/cli/export.json``).
+whose ``ts`` is at or after the given time. Without ``--json`` each record is a line, written as
+the merge produces it (nothing is held in memory); with ``--json`` the records are one array
+(``schemas/cli/export.json``).
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from typing import Any, Final
 
 from .audit import AUDIT_NAME, LOG_NAME, JsonlFile
 from .errors import CliError
-from .output import PROG, Context, Outcome, warn
+from .output import PROG, Context, Outcome, stream_stdout, warn
 
 _TS_RE: Final = re.compile(
     r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:[.]([0-9]{1,6}))?Z"
@@ -56,7 +57,7 @@ class _Reader:
         self.file = file
         self.skipped = 0
 
-    def records(self) -> Iterator[tuple[datetime, str]]:
+    def records(self) -> Iterator[tuple[datetime, str, dict[str, Any]]]:
         for raw in self.file.read_lines():
             if not raw:
                 if raw is None:
@@ -70,16 +71,18 @@ class _Reader:
             if when is None:
                 self.skipped += 1
                 continue
-            yield (
-                when,
-                json.dumps(
+            try:
+                text = json.dumps(
                     record,
                     ensure_ascii=True,
                     sort_keys=True,
                     separators=(",", ":"),
                     allow_nan=False,
-                ),
-            )
+                )
+            except (ValueError, RecursionError):  # a number too large for a float (1e999)
+                self.skipped += 1
+                continue
+            yield when, text, record
 
     @staticmethod
     def _parse(raw: bytes) -> dict[str, Any] | None:
@@ -90,14 +93,22 @@ class _Reader:
         return record if isinstance(record, dict) else None  # pyright: ignore[reportUnknownVariableType]
 
 
-def export_lines(audit: JsonlFile, log: JsonlFile, since: datetime | None) -> tuple[list[str], int]:
-    """The exported records as lines, and how many damaged lines were skipped."""
+def export_records(
+    audit: JsonlFile, log: JsonlFile, since: datetime | None
+) -> tuple[Iterator[tuple[str, dict[str, Any]]], tuple[_Reader, ...]]:
+    """The exported records, one at a time as ``(line, record)``, and the readers (their
+    ``skipped`` counts are complete once the iterator is exhausted)."""
     readers = (_Reader(audit), _Reader(log))
     merged = heapq.merge(
         *(r.records() for r in readers), key=lambda item: item[0]
     )  # stable: the audit file comes first on a tie
-    lines = [text for when, text in merged if since is None or when >= since]
-    return lines, sum(r.skipped for r in readers)
+
+    def kept() -> Iterator[tuple[str, dict[str, Any]]]:
+        for when, text, record in merged:
+            if since is None or when >= since:
+                yield text, record
+
+    return kept(), readers
 
 
 def handle(ctx: Context, args: argparse.Namespace) -> Outcome:
@@ -105,16 +116,33 @@ def handle(ctx: Context, args: argparse.Namespace) -> Outcome:
     if store is None or store.source is None:
         raise CliError("internal", "export ran without a state directory")
     since: datetime | None = args.since
+    show = not ctx.json and not ctx.quiet  # the lines are written as they are read
+    keep = ctx.json or ctx.result_file is not None  # the array is built only when it is printed
+    document: list[dict[str, Any]] = []
+    code, closed = 0, False
     audit = JsonlFile(store.source, AUDIT_NAME)
     try:
         log = JsonlFile(store.source, LOG_NAME)
         try:
-            lines, skipped = export_lines(audit, log, since)
+            records, readers = export_records(audit, log, since)
+
+            def lines() -> Iterator[str]:
+                for text, record in records:
+                    if keep:
+                        document.append(record)
+                    if show:
+                        yield text + "\n"
+
+            if show:
+                code, closed = stream_stdout(lines())
+            else:
+                for _ in lines():
+                    pass
         finally:
             log.close()
     finally:
         audit.close()
-    if skipped and not ctx.quiet:
+    skipped = sum(r.skipped for r in readers)
+    if skipped and not ctx.quiet and not closed:
         warn(f"{PROG}: warning: export skipped {skipped} unreadable line(s)\n")
-    document = [json.loads(line) for line in lines]
-    return Outcome(document, "".join(line + "\n" for line in lines))
+    return Outcome(document, "", code)
