@@ -83,6 +83,7 @@ def arm(
     stored: Any = None,
     changed: tuple[str, ...] = ("src/app.py",),
     replies: tuple[Reply, ...] = (Reply(C1, "Reply one."), Reply(C2, "Reply two.")),
+    message: str = "Rename x",
 ) -> str:
     """A pending record of PR7 that is not expired, with the repo id the fakes know."""
     sql(world, "UPDATE comments SET eligible = 1, state = 'unhandled' WHERE comment_id = ?", C2)
@@ -97,7 +98,7 @@ def arm(
         replies=replies,
         changed_files=changed if diff else (),
         deleted_files=(),
-        commit_message="Rename x",
+        commit_message=message,
     )
     stored = stored or stored_diff(DIFF if diff else b"")
     record_id = new_record_id()

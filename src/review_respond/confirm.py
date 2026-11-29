@@ -1,8 +1,9 @@
-"""``confirm``: steps 1 to 5 of the confirm order (docs/interface.md: confirm, Confirm order).
+"""``confirm``: steps 1 to 6 of the confirm order (docs/interface.md: confirm, Confirm order).
 
 Step 1 preconditions (state table, human actor, expiry, ``--expect``, the stored files' hashes,
 the PR lease, the prompt), step 2 live reads (``confirmlive``), step 3 the ``pre-push`` hook point
-and steps 4 and 5 the clean checkout and the recomputed diff (``confirmdiff``). ``--dry-run`` runs
+steps 4 and 5 the clean checkout and the recomputed diff (``confirmdiff``) and step 6 the commit
+(``confirmcommit``, ``commitmsg``, ``gitident``). ``--dry-run`` runs
 steps 1 and 2 without a lease, a write or a prompt and prints the plan.
 
 Judgment calls (conservative readings, see docs/design.md):
@@ -15,8 +16,7 @@ Judgment calls (conservative readings, see docs/design.md):
 - The prompt answers are exactly ``y`` or ``yes`` (after trimming), nothing else.
 
 Seams owned by later issues; the command stops, with exit 1 ``internal``, at the first one:
-TODO(#33): the commit message procedure (the prompt shows the stored message as it is) and the
-commit; TODO(#34): ``commit_shas``, the push, ``resume_pushing`` and per-host credentials;
+TODO(#34): ``commit_shas``, the push, ``resume_pushing`` and per-host credentials;
 TODO(#35): the Replies loop (a late-landed push of step 2 and a record in ``pushed`` stop there);
 TODO(#34): the audit of ``push`` carries the record's ``decision_ids`` (the ``pre-push`` hooks'
 ``decision_id`` values, stored on the record). The ``pre-push`` hooks run at step 3 (a veto exits
@@ -39,7 +39,9 @@ from . import deps, lineage, outbox
 from .actor import is_automatic, stdin_is_tty
 from .audit import AuditLog
 from .cleanup import Cleanup
-from .confirmdiff import rebuild
+from .commitmsg import CleanedMessage, fill_trailer, sanitize_message
+from .confirmcommit import commit_clean
+from .confirmdiff import discard_clean, rebuild
 from .confirmlive import (
     default_branch,
     default_branch_refusal,
@@ -50,6 +52,7 @@ from .confirmlive import (
 from .detect import CommentRead, PrFacts, read_pr_comments, read_pr_facts
 from .errors import CliError
 from .gateway import Gateway
+from .gitident import resolve_identity
 from .hooks import HookRunner
 from .output import PROG, Context, Outcome, sanitize_line, warn
 from .pending import Record, get_record, read_text, resolve_record_id
@@ -62,7 +65,7 @@ from .validate import child_env
 PR_LEASE_WAIT: Final = 30.0
 MAX_ANSWER_BYTES: Final = 64
 NOT_BY_RESULT: Final = ("tool_missing", "tool_too_old", "version_skew")
-NEXT_ISSUES: Final = "commit (#33), push (#34) and replies (#35)"
+NEXT_ISSUES: Final = "push (#34) and replies (#35)"
 
 
 # ---- small helpers ----------------------------------------------------------------------------
@@ -273,8 +276,9 @@ def _locked(
             raise _refusal_expired(ended.record)
         _check_expect(args, record)
         text = read_text(state, record)  # a stored file that differs is state_unsafe
+        cleaned = cleaned_message(ctx, text.message)  # what step 6 commits, shown before asking
         if not ctx.yes:
-            if not _ask(render_record(record, text).human):
+            if not _ask(render_record(record, text, cleaned=cleaned).human):
                 raise CliError("confirmation_required", "declined: nothing was changed")
         live = _live_reads(ctx, lease, gateway, state.path, record, dry_run=False, cleaner=cleaner)
         _pre_push(ctx, lease, gateway, record)  # step 3
@@ -285,16 +289,38 @@ def _locked(
             settings = ctx.settings
             assert settings is not None
             config_dir = os.fspath((ctx.config or _default_config()).parent)
-            rebuild(
+            rebuilt = rebuild(
                 gateway=gateway, cleaner=cleaner, lease=lease, state=state, settings=settings,
                 config_dir=config_dir, record=record, text=text,
                 allow_sensitive=bool(getattr(args, "allow_sensitive", False)), now=_now(store),
             )  # fmt: skip
-        # TODO(#33): the commit; TODO(#34): commit_shas and the push; TODO(#35): the replies
+            # step 6. The clean checkout stays for the push (#34) once the commit is made; any
+            # refusal or failure before that removes it (the cleanup retries a failed removal).
+            try:
+                identity = resolve_identity(settings.git, os.environ)
+                sha = commit_clean(
+                    gateway=gateway, state=state, record=record, built=rebuilt,
+                    message=cleaned.text, identity=identity,
+                )  # fmt: skip
+            except CliError as error:
+                if error.code != "lease_lost":
+                    discard_clean(cleaner, lease, record, rebuilt.clean_id)
+                raise
+            # TODO(#34): commit_shas and the push; TODO(#35): the replies
+            raise CliError("internal", f"committed {sha[:12]}; confirm needs {NEXT_ISSUES}")
         raise CliError("internal", f"checks passed; confirm needs {NEXT_ISSUES}")
     except CliError as error:
         _audit_refusal(ctx, record, error)
         raise
+
+
+def cleaned_message(ctx: Context, raw: str) -> CleanedMessage:
+    """The commit-message procedure on the stored message, with the configured trailer."""
+    settings = ctx.settings
+    if settings is None:
+        raise CliError("internal", "confirm ran without a config")
+    trailer = fill_trailer(settings.git.trailer, settings.me_name())
+    return sanitize_message(raw, trailer)
 
 
 def _pre_push(ctx: Context, lease: Lease, gateway: Gateway, record: Record) -> None:

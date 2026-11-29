@@ -25,6 +25,7 @@ from typing import Any, Final
 
 from . import pending, prstate, rounds
 from .audit import AuditLog, LogWriter, open_jsonl_files
+from .commitmsg import fill_trailer, sanitize_message
 from .errors import CliError
 from .finalizer import Finalizer
 from .output import Context, Outcome, sanitize_line
@@ -150,7 +151,12 @@ def handle_show(ctx: Context, args: argparse.Namespace) -> Outcome:
     text: str = args.ref
     if _OBJECT_ID_RE.fullmatch(text):
         if text.startswith("rp-"):
-            return show_record(store, pending.resolve_record_id(store.conn, text))
+            trailer = fill_trailer(ctx.settings.git.trailer, ctx.settings.me_name())
+            return show_record(
+                store,
+                pending.resolve_record_id(store.conn, text),
+                lambda raw: sanitize_message(raw, trailer),
+            )
         return _show_round(ctx, store, rounds.resolve_round_id(store.conn, text))
     if text.startswith(("rd-", "rp-")) and "/" not in text and "#" not in text:
         raise CliError("usage", "a round or pending id is rd-/rp- plus 4 to 8 characters")

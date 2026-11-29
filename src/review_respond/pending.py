@@ -14,9 +14,9 @@ Seams owned by later issues:
 - ``recordend.py`` (#31): ``end_record`` (reject, expiry, closed PR) with the round's settle in
   one transaction, ``Cleanup.run_pr`` after it, and the ``remote_moved`` comparison.
 - ``confirm`` (#32, ``confirm.py``) writes ``clean_throwaway_id`` (``confirmdiff.py``),
-  ``moved_head`` and, for a late-landed push, ``state`` and ``commit_sha``. TODO(#33),
-  TODO(#34), TODO(#35): ``commit_shas``, ``commit_sha`` of a push, ``push_started_at`` and the
-  reply statuses; ``removed_line_count`` is the commit-message procedure's (always 0 here).
+  ``moved_head`` and, for a late-landed push, ``state`` and ``commit_sha``. The commit step (#33)
+  writes ``commit_shas`` and ``removed_line_count``. TODO(#34), TODO(#35): ``commit_sha`` of a
+  push, ``push_started_at`` and the reply statuses.
 - ``post-pending`` is queued by ``insert_record``'s transaction (``outbox.queue_post_pending``).
 """
 
@@ -33,6 +33,7 @@ from typing import Any, Final
 
 from . import outbox
 from .artifact import Artifact
+from .commitmsg import removed_line_count
 from .diffstore import Flag, StoredDiff
 from .errors import CliError
 from .store import StateDir
@@ -348,7 +349,8 @@ def insert_record(
         json.dumps(changed), json.dumps(deleted), files.message_sha256, files.diff_sha256,
         files.diff_sha256, content_hash(files.diff_sha256, files.message_sha256, pairs),
         stored.stats.files, stored.stats.additions, stored.stats.deletions, json.dumps(flags),
-        json.dumps([c for c in delivered if c not in replied]), 0, "[]", 0, "pending", now,
+        json.dumps([c for c in delivered if c not in replied]),
+        removed_line_count(artifact.commit_message), "[]", 0, "pending", now,
         now + ttl_seconds,
     )  # fmt: skip
     marks = ", ".join("?" for _ in values)

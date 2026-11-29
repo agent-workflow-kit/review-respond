@@ -7,7 +7,6 @@ instructions in step with ``schemas/artifact.json`` and the artifact validator.
 
 from __future__ import annotations
 
-import importlib
 import json
 import re
 import tomllib
@@ -18,6 +17,7 @@ import pytest
 
 from review_respond import job
 from review_respond.artifact import parse_artifact_bytes
+from review_respond.commitmsg import sanitize_message
 from review_respond.config import Limits
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -390,49 +390,11 @@ def test_no_plugin_file_has_confidential_looking_content(path: Path) -> None:
 
 
 def sanitize_message_subject(message: str) -> str:
-    """The documented ``sanitize_message`` rules that bear on a subject (a test-local mirror: the
-    commit procedure itself is not implemented yet). Mirrors docs/interface.md (Commit) and is a
-    placeholder until the real ``sanitize_message`` exists. Drops the lines the procedure drops,
-    then the trailer-looking lines of the last paragraph, and returns the first line left."""
-    lines = []
-    for line in message.split("\n"):
-        low = line.lower()
-        if (
-            line.lstrip().startswith("#")
-            or re.search(r"#[a-z0-9]", low)
-            or "://" in low
-            or re.search(r"gh-\d", low)
-            or re.search(r"\[[^\]]*\b(skip|ci)\b[^\]]*\]", low)
-            or "no_ci" in low
-        ):
-            continue
-        lines.append(line)
-    paragraphs = "\n".join(lines).split("\n\n")
-    trailer = re.compile(r"^\s*[A-Za-z][A-Za-z0-9-]*\s*:\s")
-    while paragraphs and any(trailer.match(x) for x in paragraphs[-1].split("\n")):
-        paragraphs[-1] = "\n".join(x for x in paragraphs[-1].split("\n") if not trailer.match(x))
-        if not paragraphs[-1]:
-            paragraphs.pop()
-    cleaned = "\n\n".join(paragraphs)
-    subject = cleaned.split("\n")[0]
-    while (stripped := re.sub(r"^(fixup|squash|amend)!\s*", "", subject, flags=re.I)) != subject:
-        subject = stripped
-    return subject[:72] or "Address review comments"
+    """The subject of the real ``sanitize_message`` (docs/interface.md: Commit)."""
+    return sanitize_message(message, "Assisted-by: review-respond (confirmed by T)").subject
 
 
-def test_the_real_sanitize_message_has_not_landed_so_the_mirror_is_still_needed() -> None:
-    for name in ("confirm", "hgit", "artifact", "job"):
-        try:
-            module = importlib.import_module(f"review_respond.{name}")
-        except ImportError:
-            continue
-        assert not hasattr(module, "sanitize_message"), (
-            f"review_respond.{name} now defines sanitize_message: replace the test-local"
-            " sanitize_message_subject mirror with the real function"
-        )
-
-
-def test_the_mirror_strips_leading_fixup_markers() -> None:
+def test_the_procedure_strips_leading_fixup_markers() -> None:
     assert sanitize_message_subject("fixup! squash! Fix x") == "Fix x"
 
 

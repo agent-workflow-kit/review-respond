@@ -8,10 +8,10 @@ call it and never run git any other way:
   directory (this module checks that it is a regular file you own, not a symlink and not under
   ``.git``, but not where it lives). Git reopens the file by path after the check, so the caller
   must keep it in a directory no other user can write (otherwise there is a race window).
-- todo(#33): the commit (``commit -F <message file>``) and its identity call
-  :meth:`HardenedGit.run`; the message file must come from that issue's own stored-file directory
-  (the same checks, the same limit: the caller decides the location, and git reopens the file by
-  path after the check, so that directory must not be writable by any other user).
+- the commit (``commit -F <message file>``) and its identity: ``confirmcommit.commit_clean`` (#33)
+  calls :meth:`HardenedGit.run`; the message file lives in the record's own stored-file directory
+  (the same checks, the same limit: git reopens the file by path after the check, so that
+  directory must not be writable by any other user).
 - todo(#34): the push, ``remote_head`` and the default-branch read call :meth:`HardenedGit.push`
   and :meth:`HardenedGit.ls_remote`, then :func:`parse_ls_remote`, :func:`remote_ref_sha` and
   :func:`default_branch`.
@@ -71,6 +71,7 @@ from dataclasses import dataclass, field
 
 from .artifact import MAX_PATH_BYTES, path_problem
 from .gateway import Gateway, Result, parse_version
+from .gitident import value_problem
 
 MIN_GIT_VERSION = (2, 34, 0)
 DEFAULT_TIMEOUT = 60.0
@@ -657,15 +658,10 @@ def _parse_options(
 
 
 def _identity_ok(value: str, what: str) -> str:
-    if (
-        not isinstance(value, str)
-        or not value.strip()
-        or value.startswith("-")
-        or any(c in value for c in "\n\r\0<>")
-        or any(ord(c) < 32 or ord(c) == 127 for c in value)
-    ):
+    if value_problem(value):
         raise HardenedGitError(
-            f"the {what} is empty or holds a control character, '<', '>' or a leading dash"
+            f"the {what} is empty (or only punctuation git trims), too long, or holds a control"
+            " character, '<', '>' or a leading dash"
         )
     return value
 
