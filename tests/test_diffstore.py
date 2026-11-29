@@ -142,7 +142,7 @@ def test_a_non_utf8_path_is_decoded_lossily_not_dropped() -> None:
 
 
 def test_numstat_parses_counts_and_binary_dashes() -> None:
-    raw = b"3\t1\tsrc/a.py\0-\t-\timg.png\00\t7\tdel.txt\0"
+    raw = b"3\t1\tsrc/a.py\0-\t-\timg.png\x000\t7\tdel.txt\0"
     assert parse_numstat(raw) == [
         NumstatEntry(3, 1, "src/a.py"),
         NumstatEntry(None, None, "img.png"),
