@@ -39,6 +39,7 @@ from tests.test_job import (
     fork_agent,
     good_artifact,
     make_round,
+    script_clean,
     script_reads,
     script_resume,
     script_show,
@@ -495,13 +496,14 @@ def test_a_done_run_with_a_valid_artifact_is_validated_and_the_round_stays_runni
     ref = artifact_file(running, good_artifact())
     script_show(running, show_after(running, artifact=ref))
     wt_show(running)
+    script_clean(running)
     assert check(running, capsys)[0] == 0
-    # TODO(#28)/TODO(#29): the stored diff and the pending record take over from here
+    # TODO(#29): the pending record takes over from here
     assert running.round()["state"] == "running" and running.comment_states()[C1] == "delivered"
     assert running.temp_files() == [] and "artifact_validated" in warnings(running.world)
     wtctl = [c.command for c in calls(running, "wtctl") if c.command != "--version"]
     # the finalizer's own call is the last show; the state-wide cleanup (list) comes after it
-    assert wtctl == ["create", "show", "list"]
+    assert wtctl == ["create", "show", "create", "extract", "remove", "list"]
 
 
 @pytest.mark.parametrize(

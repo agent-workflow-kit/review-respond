@@ -10,10 +10,12 @@ Boundaries (what this module does not do):
 
 - Where the job runs (jobsctl or detached), the queued reconcile and the finalizer are #24:
   ``Job`` is written so the finalizer can reuse ``finish_run_end``/``check_done`` later.
-- A run that ended ``done`` with a valid artifact stops there (``check_done``): the stored diff
-  (TODO(#28)), the pending record, comments ``handled``, round ``pending`` and ``post-pending``
-  (TODO(#29), TODO(#37)) are the stored-diff issues'. Until then the round stays ``running``
-  with its comments ``delivered``; the job removes its prompt and profile files.
+- A run that ended ``done`` with a valid artifact builds the stored diff (``check_done``, via
+  ``diffstore.DiffStage``: a clean checkout, ``extract``, hardened ``add`` and ``diff --cached``);
+  ``empty_result`` and ``diff_failed`` end the round ``failed``. The pending record, comments
+  ``handled``, round ``pending`` and ``post-pending`` (TODO(#29), TODO(#37)) are the next issues'.
+  Until then the round stays ``running`` with its comments ``delivered``; the job removes its
+  prompt and profile files.
 - ``post-attention`` and the other hooks are TODO(#37) (the ``extra`` step of each ending
   transition).
 - Throwaway removal and the fork marks of an ended round are ``cleanup.py`` (#26): the job runs
@@ -51,6 +53,7 @@ from .audit import LogWriter
 from .cleanup import Cleanup
 from .config import Config, default_config_path
 from .detect import Detection, PrFacts
+from .diffstore import DiffStage, StoredDiff
 from .durations import parse_duration
 from .errors import CliError
 from .gateway import AgentSpawn, Gateway, GatewayError, Result
@@ -281,6 +284,7 @@ class Job:
         self._note: str | None = None
         self.pr = ""
         self.repo = ""
+        self.stored: StoredDiff | None = None  # TODO(#29): the record takes it from here
 
     @classmethod
     def adopt(
@@ -935,20 +939,49 @@ class Job:
             marker=SKILL_MARKER,
             reply_bytes=self.cfg.limits.reply_bytes,
         )
-        if result.ok and result.artifact is not None and self.root is not None:
+        artifact = result.artifact
+        if result.ok and artifact is not None and self.root is not None:
             result = check_path_state(
-                Path(self.root),
-                changed=result.artifact.changed_files,
-                deleted=result.artifact.deleted_files,
+                Path(self.root), changed=artifact.changed_files, deleted=artifact.deleted_files
             )
         if not result.ok:
             self._warn(result.failure or "artifact_invalid")
             return self.finish(
                 dataclasses.replace(end, artifact_failure=result.failure, detail=result.detail)
             )
-        # TODO(#28): build the stored diff in a clean checkout (empty_result, diff_failed).
-        # TODO(#29): to_pending with the pending record; then label the throwaway pending=<id>.
+        if artifact is None or self.root is None:
+            self._warn("root_unknown")
+            return self._failed_internal()
+        outcome = DiffStage(
+            wtctl=self.gw.wtctl,
+            git_gateway=self.spawn_gw,
+            state=self.state,
+            lease=self.lease,
+            off_limits=self.cfg.off_limits,
+            diff_bytes=self.cfg.limits.diff_bytes,
+            config_dir=self.config_dir,
+            warn=self._warn,
+            now=lambda: float(self.store.clock.now().timestamp()),
+        ).run(
+            round_id=self.rid,
+            repo=self.repo,
+            head_sha=row.head_sha or "",
+            round_throwaway=row.throwaway_id,
+            round_root=self.root,
+            artifact=artifact,
+            replies=[(r.comment_id, r.body) for r in artifact.replies],
+        )
+        if outcome.failure is not None:
+            self._warn(outcome.failure)
+            return self.finish(
+                dataclasses.replace(end, artifact_failure=outcome.failure, detail=outcome.detail)
+            )
+        # TODO(#29): store ``outcome.stored`` (text under the record's directory, sha256, stats,
+        # flags), then to_pending with the pending record in one transaction; then label the
+        # throwaway ``pending=<id>``. Until then nothing is kept and the stage runs again in the
+        # finalizer (it is idempotent; the clean checkout is already removed).
         # TODO(#37): post-pending. Until then the round stays running, comments delivered.
+        self.stored = outcome.stored
         self.agent_done = True
         self._warn("artifact_validated")
         return 0

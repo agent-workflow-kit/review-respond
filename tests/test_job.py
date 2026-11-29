@@ -311,12 +311,65 @@ def script_show(sc: Scene, doc: dict[str, Any], **kw: Any) -> None:
     sc.fakes.script("agent-spawn", "show", json=doc, **kw)
 
 
+CLEAN = "wt-cleanaa2"
+
+
+def script_clean(
+    sc: Scene,
+    *,
+    base: dict[str, str] | None = None,
+    extracted: dict[str, str] | None = None,
+    deleted: list[str] | None = None,
+    extract_exit: int = 0,
+    remove: bool = True,
+) -> Path:
+    """The clean checkout of the diff stage: a real repository holding ``base`` whose working tree
+    already holds what ``extract`` would have written (the scripted fake copies nothing), the
+    scripted ``create`` of it, the ``extract`` answer and the ``remove`` after the diff."""
+    from tests.harness.throwaways import removed
+    from tests.hgit_support import plain_git
+
+    base = {"src/app.py": "x = 0\n"} if base is None else base
+    extracted = {"src/app.py": "x = 1\n"} if extracted is None else extracted
+    path = sc.world.root / "tw" / "clean1"
+    path.mkdir(parents=True)
+    path.chmod(0o700)
+    plain_git(sc.world, ["init", "-q", "-b", "main", "."], cwd=path)
+    for rel, text in base.items():
+        (path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (path / rel).write_text(text)
+    plain_git(sc.world, ["add", "-A"], cwd=path)
+    plain_git(sc.world, ["commit", "-q", "-m", "base", "--allow-empty"], cwd=path)
+    for rel, text in extracted.items():
+        (path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (path / rel).write_text(text)
+    for rel in deleted or []:
+        (path / rel).unlink()
+    labels = sorted(["app=review-respond", "role=clean", f"round={sc.rid}"])
+    doc = tw_doc(path, sc.rid, id=CLEAN, labels=labels, path=str(path))
+    sc.fakes.script("wtctl", "create", json=doc)
+    written = [{"path": p, "bytes": 6, "mode": "0644", "created": False} for p in extracted]
+    gone = [{"path": p, "result": "deleted"} for p in deleted or []]
+    answer = {"record_id": "wt-throwaa2", "dest": str(path), "written": written,
+              "deleted": gone, "dry_run": False}  # fmt: skip
+    if extract_exit == 0:
+        sc.fakes.script("wtctl", "extract", json=answer)
+    else:
+        sc.fakes.script("wtctl", "extract", json={"error": {"code": "extract_invalid",
+                        "message": "refused"}}, exit=extract_exit, schema=False)  # fmt: skip
+    if remove:
+        sc.fakes.script("wtctl", "remove", json=removed(CLEAN, sc.rid),
+                        match={"positionals": {"selector": CLEAN}})  # fmt: skip
+    return path
+
+
 def happy(sc: Scene, *, artifact: dict[str, Any] | bytes | None = None) -> None:
     """Every call of a round that ends with a valid artifact."""
     (sc.root / "src").mkdir(exist_ok=True)
     (sc.root / "src" / "app.py").write_text("x = 1\n")
     script_reads(sc)
     script_throwaway(sc)
+    script_clean(sc)
     script_resume(sc)
     script_wait(sc)
     ref = artifact_file(sc, good_artifact() if artifact is None else artifact)
@@ -330,7 +383,7 @@ def test_a_done_run_with_a_valid_artifact_stops_at_the_validated_artifact(scene:
     happy(scene)
     assert scene.job() == 0
     row = scene.round()
-    # TODO(#28)/TODO(#29): the stored diff and the pending record take over from here
+    # TODO(#29): the pending record takes over from here
     assert (row["state"], row["agent_id"], row["throwaway_id"]) == ("running", FORK, "wt-throwaa2")
     assert row["head_sha"] == HEAD and row["counted"] == 1
     assert json.loads(row["comment_ids"]) == [C1]
@@ -347,13 +400,16 @@ def test_a_done_run_with_a_valid_artifact_stops_at_the_validated_artifact(scene:
         ("agent-spawn", "resume"),
         ("agent-spawn", "wait"),
         ("agent-spawn", "show"),
+        ("wtctl", "create"),
+        ("wtctl", "extract"),
+        ("wtctl", "remove"),
     ]
 
 
 def test_the_session_flags_labels_and_cwd_of_the_fork(scene: Scene) -> None:
     happy(scene)
     scene.job()
-    (create,) = scene.calls("wtctl", "create")
+    create = scene.calls("wtctl", "create")[0]
     assert create.flags["--ref"] == HEAD
     assert sorted(create.flags["--label"]) == sorted(
         ["app=review-respond", "role=round", f"round={scene.rid}"]
@@ -1384,6 +1440,7 @@ def test_a_wait_that_returns_a_real_outcome_after_sigterm_is_mapped_not_discarde
     scene.fakes.script("agent-spawn", "stop", json=STOP_DOC, schema=False)
     script_wait(scene, outcome, sleep=2.0)
     if outcome == "done":
+        script_clean(scene)
         script_show(scene, show_after(scene, artifact=artifact_file(scene, good_artifact())))
     proc = start_job(scene)
     wait_for(scene, "agent-spawn", "wait")

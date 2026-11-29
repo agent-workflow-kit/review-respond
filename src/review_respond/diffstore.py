@@ -612,7 +612,7 @@ class DiffStage:
         for item in gone:  # pyright: ignore[reportUnknownVariableType]
             entry = _doc(item)
             path, result = entry.get("path"), entry.get("result")
-            if path not in deleted or path in seen or result not in ("deleted", "absent"):
+            if not isinstance(path, str) or path not in deleted or path in seen or result not in ("deleted", "absent"):
                 raise _Fail("wtctl extract deleted paths other than the artifact's deleted files")
             seen.add(path)
             if result == "deleted":
