@@ -30,6 +30,7 @@ from tests.test_check import (
     script_prs,
     set_agent,
     sql,
+    valid,
     write_config,
 )
 from tests.test_confirm import arm, confirm, rec, script_pr
@@ -109,6 +110,7 @@ def test_a_veto_creates_no_round_and_sets_the_block_with_vetoed_in_errors(
 ) -> None:
     script, saved = recorder(world, "pre", code=1, out="echo 'not today' >&2")
     doc = due_pass(world, capsys, cfg(world, pre_round=script))
+    valid("check", doc)
     assert pr_of(doc, PR7) == {
         "pr": PR7, "state": "waiting", "started_round": None, "lease_held": False,
         "errors": ["vetoed"],
