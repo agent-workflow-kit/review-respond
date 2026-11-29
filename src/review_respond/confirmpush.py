@@ -150,13 +150,15 @@ def _to_pushing(px: PushCtx, record: Record, sha: str) -> None:
     now = _now(px)
     with px.lease.transaction() as conn:
         fresh = get_record(conn, record.id)
-        if fresh is None or fresh.state != "pending" or sha in fresh.commit_shas:
+        if fresh is None or fresh.state != "pending":
             raise CliError("internal", "the pending record changed under the lease")
+        # a rebuild in the same second makes the very same commit: the sha is listed once
+        shas = fresh.commit_shas if sha in fresh.commit_shas else (*fresh.commit_shas, sha)
         stored = cas_update(
             conn, "records", "id", fresh.id, fresh.rev,
             {
                 "state": "pushing",
-                "commit_shas": json.dumps([*fresh.commit_shas, sha]),
+                "commit_shas": json.dumps(list(shas)),
                 "push_started_at": now,
             },
             where={"state": "pending"},
@@ -356,7 +358,8 @@ def push_new(px: PushCtx, record: Record, *, sha: str, clean_root: str, url: str
     ``pushing``)."""
     _to_pushing(px, record, sha)
     # the record as the transaction left it: ``landed`` must know the new commit
-    record = replace(record, state="pushing", commit_shas=(*record.commit_shas, sha))
+    shas = record.commit_shas if sha in record.commit_shas else (*record.commit_shas, sha)
+    record = replace(record, state="pushing", commit_shas=shas)
     try:
         auth = px.credentials.for_url(url)
         git = _checkout_git(px, clean_root)

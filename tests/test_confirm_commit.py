@@ -483,4 +483,5 @@ def test_a_push_the_remote_refuses_removes_the_checkout_and_a_rerun_commits_agai
     assert r.rec().state == "pending" and len(r.rec().commit_shas) == 1
     second_id = run_once()
     assert r.wtctl.removed_ids == [first_id, second_id] and second_id != first_id
-    assert len(r.rec().commit_shas) == 2  # the sha of each attempt is kept, for `landed`
+    shas = r.rec().commit_shas  # the sha of each attempt is kept, once, for `landed`
+    assert 1 <= len(shas) <= 2 and len(set(shas)) == len(shas)

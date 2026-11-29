@@ -234,6 +234,20 @@ def test_the_push_url_ref_and_credentials_are_what_the_step_computed(
     assert fake.calls[2][1]["url"] == env.url and fake.calls[2][1]["ref"] == env.record.head_ref
 
 
+def test_the_credentials_reach_both_network_calls_and_nothing_else(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth = confirmpush.Auth(header="Authorization: Basic QQ==", secrets=("QQ==",))
+    env.px.credentials = SimpleNamespace(for_url=lambda url: auth)  # type: ignore[assignment]
+    fake = use_fake(monkeypatch, FakeGit(env.sha, [env.base], [OK]))
+    push(env)
+    network = [c[1] for c in fake.calls if c[0] in ("ls-remote", "push")]
+    assert [n["auth_header"] for n in network] == ["Authorization: Basic QQ=="] * 2
+    local = [c for c in fake.calls if c[0] == "rev-parse"]
+    assert all("Basic" not in repr(c) for c in local)
+    assert "QQ==" not in json.dumps(audit_lines(env.world))
+
+
 def test_a_moved_head_is_refused_before_anything_is_pushed(env: Env) -> None:
     other = Path(env.built.clean_root).parent / "other"
     plain_git(env.world, ["clone", "-q", env.url, str(other)], cwd=env.world.root)
