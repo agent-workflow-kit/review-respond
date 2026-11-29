@@ -64,6 +64,7 @@ from tests.test_job import (
     good_artifact,
     script_clean,
     script_cleanup_fallbacks,
+    script_label,
     script_show,
     script_throwaway,
     show_after,
@@ -250,6 +251,7 @@ def scripts_for_round(
         return  # the job is killed before it asks
     if not live:  # a live agent leaves the round to the finalizer before the diff
         script_clean(sc)
+        script_label(sc)
     ref = artifact_file(sc, good_artifact(replies=[{"comment_id": comment, "body": "Renamed."}]))
     shown = show_after(sc, artifact=ref, status="live" if live else "parked")
     shown["agent"] = fork_agent(sc.rid, status="live" if live else "parked") | {"agent_id": fork}
@@ -274,9 +276,9 @@ def test_both_placements_run_the_job_to_the_same_end(
     eventually(lambda: gone(pid), what="the job process to end")
     jobs.reap()
     row = sc.round()
-    # a valid artifact is where the round stops after the stored diff: the record is #29's
-    assert (row["state"], row["agent_id"], row["counted"]) == ("running", FORK, 1)
-    assert sc.comment_states()[C1] == "delivered"
+    # a valid artifact ends in the pending record, the comments handled
+    assert (row["state"], row["agent_id"], row["counted"]) == ("pending", FORK, 1)
+    assert sc.comment_states()[C1] == "handled"
     assert sc.temp_files() == []
     assert sql(world, "SELECT key FROM leases WHERE key LIKE 'round:%'") == []  # released
     names = [(c.tool, c.command) for c in sc.calls()]
@@ -290,6 +292,7 @@ def test_both_placements_run_the_job_to_the_same_end(
         ("wtctl", "create"),
         ("wtctl", "extract"),
         ("wtctl", "remove"),
+        ("wtctl", "label add"),
     ]
     if jobs.how == "detached":
         assert row["detached_started_at"] is not None and row["job_id"] is None
@@ -419,15 +422,16 @@ def test_a_second_round_forks_the_first_fork_with_no_extra_flags(
     pid = jobs.start()
     eventually(lambda: gone(pid), what="the first job to end")
     jobs.reap()
-    assert (sc1.round()["state"], sc1.round()["agent_id"]) == ("running", FORK)
+    assert (sc1.round()["state"], sc1.round()["agent_id"]) == ("pending", FORK)
     # what `confirm` does in its transaction: the record ends, the round is confirmed, the fork
-    # becomes the base (TODO(#29), TODO(#31): the real record and confirm)
+    # becomes the base (TODO(#31), TODO(#32): the real end_record and confirm; the record is
+    # ended here by hand)
     store = Store.open(open_state_dir(sc1.state), write=True, close_state=True)
     try:
         lease = store.try_acquire(pr_lease_key(pr_digest(PR7)), heartbeat=None)
         assert lease is not None
-        Rounds(lease).to_pending(sc1.rid)
         with lease.transaction() as conn:
+            conn.execute("UPDATE records SET state = 'rejected', ended_at = 1")
             Rounds(lease).settle_pending(conn, sc1.rid, "confirmed")
             switched = lineage.switch_base(conn, sc1.rid, now=store.clock.now().timestamp())
         lease.release()
@@ -452,7 +456,7 @@ def test_a_second_round_forks_the_first_fork_with_no_extra_flags(
     pid2 = jobs.start()
     eventually(lambda: gone(pid2), what="the second job to end")
     jobs.reap()
-    assert (sc2.round()["state"], sc2.round()["agent_id"]) == ("running", FORK2)
+    assert (sc2.round()["state"], sc2.round()["agent_id"]) == ("pending", FORK2)
     (resume,) = [c for c in sc2.fakes.calls("agent-spawn", "resume")][-1:]
     assert resume.positionals == {"agent_id": FORK} and "--fork" in resume.argv
     flags = set(resume.flags)

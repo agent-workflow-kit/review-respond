@@ -813,6 +813,8 @@ def test_dry_run_on_a_schema_7_database_reads_it_unmigrated(
         PR7,
     )  # fmt: skip
     for statement in (
+        "DROP TABLE record_replies",
+        "DROP TABLE records",
         "DROP TABLE throwaway_cleanups",
         "DROP TABLE forks",
         "ALTER TABLE prs DROP COLUMN agent_busy",
@@ -825,8 +827,8 @@ def test_dry_run_on_a_schema_7_database_reads_it_unmigrated(
     assert code == 0 and [p["pr"] for p in doc["prs"]] == [PR7]
     assert sql(world, "PRAGMA user_version") == [(7,)]  # not migrated
     for command in (("list",), ("show", PR7)):
-        code, _, _ = run(capsys, *command, config=config)
-        assert code == 0
+        code, doc, err = run(capsys, *command, config=config)
+        assert code == 0, (doc, err)
 
 
 def test_dry_run_without_a_state_directory_creates_nothing(

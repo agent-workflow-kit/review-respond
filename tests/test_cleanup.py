@@ -1012,12 +1012,3 @@ def test_an_open_prs_base_fork_is_kept_after_its_latest_round_ended(
     assert cleaner.run_pr(env.lease, env.pr).marked == []
     assert states(env) == {FORK1: "base"}
     assert store.conn.execute("SELECT base_agent FROM prs").fetchone()[0] == FORK1
-
-
-def test_cleanup_selects_by_round_state_until_records_exist(store: Store) -> None:
-    tables = {r[0] for r in store.conn.execute("SELECT name FROM sqlite_master")}
-    assert "records" not in tables, (
-        "TODO(#29): cleanup selects by round state (the round throwaway and the role=clean"
-        " checkouts); add the pushing-record guard or confirm round state still implies record"
-        " state"
-    )

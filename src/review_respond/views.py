@@ -8,8 +8,12 @@ newer than this binary. The state they print is derived from the stored rows (`d
 log writers itself, since `show` has none. `finalize` is then `done` (the round was looked at under
 a lease taken from a verified-gone holder; the printed row is the one after) or `busy` (a live
 process holds the round: the stored row is printed), and null for a round that is not running or a
-database newer than this binary (never written). TODO(#29): `show <pending id>` and the pending id
-of a PR. Until that table exists an `rp-` id matches nothing (exit 10).
+database newer than this binary (never written).
+
+`show <pending id>` prints a pending record in full (``recordview.show_record``): every stored
+file is re-read and checked against the record (exit 12 `state_unsafe` on a difference); a
+prefix that matches several records exits 21. `pending` lists the open records without reading
+their files.
 """
 
 from __future__ import annotations
@@ -19,12 +23,13 @@ import dataclasses
 import re
 from typing import Any, Final
 
-from . import prstate, rounds
+from . import pending, prstate, rounds
 from .audit import AuditLog, LogWriter, open_jsonl_files
 from .errors import CliError
 from .finalizer import Finalizer
 from .output import Context, Outcome, sanitize_line
 from .prref import REPO_ID_RE, parse_pr
+from .recordview import show_record
 from .store import Store
 
 _OBJECT_ID_RE: Final = re.compile(r"r[dp]-[a-z2-7]{4,8}")
@@ -145,7 +150,7 @@ def handle_show(ctx: Context, args: argparse.Namespace) -> Outcome:
     text: str = args.ref
     if _OBJECT_ID_RE.fullmatch(text):
         if text.startswith("rp-"):
-            raise CliError("not_found", "no round or pending record matches")  # TODO(#29)
+            return show_record(store, pending.resolve_record_id(store.conn, text))
         return _show_round(ctx, store, rounds.resolve_round_id(store.conn, text))
     if text.startswith(("rd-", "rp-")) and "/" not in text and "#" not in text:
         raise CliError("usage", "a round or pending id is rd-/rp- plus 4 to 8 characters")

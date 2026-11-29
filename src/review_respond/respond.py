@@ -33,7 +33,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any, Final
 
-from . import due, lineage, rounds
+from . import due, lineage, pending, rounds
 from .config import Config
 from .detect import Detection, StoredPr, get_pr
 from .errors import CliError
@@ -261,7 +261,13 @@ def _start(
     if state is None:
         raise CliError("internal", "respond needs the state directory")
     conn = store.conn
-    det = Detection(gateway, lease, settings, log=ctx.log, on_read=HandledSet(lease).record_read)
+    det = Detection(
+        gateway,
+        lease,
+        settings,
+        log=ctx.log,
+        on_read=HandledSet(lease, record_open=pending.record_open).record_read,
+    )
     stored = _read(det, lease, req)
     refuse_in_progress(conn, req.pr)
     try:

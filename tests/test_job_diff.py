@@ -15,6 +15,7 @@ import pytest
 from review_respond.cleanup import Cleanup
 from review_respond.gateway import Gateway
 from tests.harness.plugin import World
+from tests.test_finalizer import warnings
 from tests.test_job import (
     C1,
     CLEAN,
@@ -24,6 +25,7 @@ from tests.test_job import (
     make_round,
     scene,  # noqa: F401 - fixture
     script_clean,
+    script_label,
     script_reads,
     script_resume,
     script_show,
@@ -42,6 +44,8 @@ def prepare(sc: Scene, artifact: dict[str, Any], **clean: Any) -> None:
     script_throwaway(sc)
     script_resume(sc)
     script_wait(sc)
+    if clean.pop("label", False):  # only a round that reaches ``pending`` labels its throwaway
+        script_label(sc)
     if clean.pop("clean", True):
         script_clean(sc, **clean)
     script_show(sc, show_after(sc, artifact=artifact_file(sc, artifact)))
@@ -65,9 +69,9 @@ def test_no_replies_and_no_change_fails_the_round_empty_result(scene: Scene) -> 
 
 
 def test_replies_with_no_change_are_not_empty_result(scene: Scene) -> None:
-    prepare(scene, good_artifact(), extracted={"src/app.py": "x = 0\n"})
+    prepare(scene, good_artifact(), label=True, extracted={"src/app.py": "x = 0\n"})
     assert scene.job() == 0
-    assert scene.round()["state"] == "running"
+    assert scene.round()["state"] == "pending"
 
 
 def test_a_refused_extract_fails_the_round_diff_failed_and_removes_the_clean_checkout(
@@ -114,17 +118,18 @@ def test_a_deleted_file_is_reported_and_staged(scene: Scene) -> None:
     prepare(
         scene,
         good_artifact(changed_files=[], deleted_files=["old.py"]),
+        label=True,
         base={"old.py": "gone\n", "src/app.py": "x\n"},
         extracted={},
         deleted=["old.py"],
     )
     assert scene.job() == 0
-    assert scene.round()["state"] == "running"
+    assert scene.round()["state"] == "pending"
     assert clean_rows(scene) == [(CLEAN, "clean", "removed")]
 
 
 def test_a_removal_that_is_refused_leaves_the_checkout_recorded(scene: Scene) -> None:
-    prepare(scene, good_artifact(), remove=False)
+    prepare(scene, good_artifact(), label=True, remove=False)
     scene.fakes.script(
         "wtctl", "remove", exit=20, schema=False,
         json={"error": {"code": "in_use", "message": "busy", "reason": "in_use"}},
@@ -193,3 +198,151 @@ def test_a_job_killed_while_extract_runs_leaves_a_recorded_clean_checkout_for_th
     finally:
         store.close()
     assert CLEAN in report.removed
+
+
+# ---- the record ----------------------------------------------------------------------------
+
+
+def test_the_record_keeps_the_stored_diff_and_the_files_under_its_own_directory(
+    scene: Scene,
+) -> None:
+    prepare(scene, good_artifact(), label=True)
+    assert scene.job() == 0
+    ((rid, diff_sha, message_sha, state),) = scene.sql(
+        "SELECT id, diff_sha256, message_sha256, state FROM records"
+    )
+    assert state == "pending" and diff_sha is not None
+    files = sorted(p.name for p in (scene.state / "files" / rid).iterdir())
+    assert (
+        sorted(
+            [
+                diff_sha,
+                message_sha,
+                *[r[0] for r in scene.sql("SELECT body_sha256 FROM record_replies")],
+            ]
+        )
+        == files
+    )
+
+
+def test_a_replies_only_round_records_no_diff(scene: Scene) -> None:
+    prepare(scene, good_artifact(), label=True, extracted={"src/app.py": "x = 0\n"})
+    assert scene.job() == 0
+    assert scene.sql("SELECT diff_sha256, changed_files, deleted_files FROM records") == [
+        (None, "[]", "[]")
+    ]
+
+
+def test_a_label_that_cannot_be_added_does_not_undo_the_record(scene: Scene) -> None:
+    prepare(scene, good_artifact())
+    scene.fakes.script(
+        "wtctl", "label add", exit=12, schema=False,
+        json={"error": {"code": "lower_failed", "message": "no"}},
+    )  # fmt: skip
+    assert scene.job() == 0
+    assert scene.round()["state"] == "pending"
+    assert scene.sql("SELECT count(*) FROM records") == [(1,)]
+
+
+def test_a_record_that_cannot_be_written_leaves_no_files_and_the_round_not_pending(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    from review_respond import job as job_mod
+
+    def boom(*args: Any, **kw: Any) -> None:
+        raise sqlite3.IntegrityError("simulated")
+
+    monkeypatch.setattr(job_mod, "insert_record", boom)
+    prepare(scene, good_artifact())
+    assert scene.job() == 12  # a store failure ends the round diff_failed
+    row = scene.round()
+    assert (row["state"], row["failure_reason"]) == ("failed", "diff_failed")
+    assert scene.sql("SELECT count(*) FROM records") == [(0,)]
+    files = scene.state / "files"
+    assert not [p for p in files.iterdir() if p.name.startswith("rp-")] if files.exists() else True
+
+
+def test_a_log_failure_after_the_commit_keeps_the_record_and_its_files(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from review_respond.audit import LogWriter
+    from review_respond.errors import CliError
+
+    real_emit = LogWriter.emit
+
+    def emit(self: Any, event: str, fields: Any, **kw: Any) -> bool:
+        if event == "round_state" and fields.get("to") == "pending":
+            raise CliError("state_unsafe", "simulated unsafe log")
+        return real_emit(self, event, fields, **kw)
+
+    monkeypatch.setattr(LogWriter, "emit", emit)
+    prepare(scene, good_artifact())
+    assert scene.job() != 0
+    assert scene.round()["state"] == "pending"
+    ((record_id, diff_file),) = scene.sql("SELECT id, diff_file_sha256 FROM records")
+    assert (scene.state / "files" / record_id / diff_file).is_file()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError(28, "No space left on device"), __import__("sqlite3").OperationalError("disk full")],
+)
+def test_a_store_failure_ends_the_round_diff_failed_and_leaves_no_files(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    from review_respond import job as job_mod
+
+    def boom(*args: Any, **kw: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(job_mod, "store_files", boom)
+    prepare(scene, good_artifact())
+    assert scene.job() == 12
+    row = scene.round()
+    assert (row["state"], row["failure_reason"]) == ("failed", "diff_failed")
+    assert scene.sql("SELECT count(*) FROM records") == [(0,)]
+    files = scene.state / "files"
+    assert not [p for p in files.iterdir() if p.name.startswith("rp-")] if files.exists() else True
+    assert "diff_failed" in warnings(scene.world)
+
+
+def test_a_state_unsafe_store_failure_propagates_and_does_not_end_the_round_diff_failed(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from review_respond import job as job_mod
+    from review_respond.errors import CliError
+
+    def boom(*args: Any, **kw: Any) -> None:
+        raise CliError("state_unsafe", "simulated")
+
+    monkeypatch.setattr(job_mod, "store_files", boom)
+    prepare(scene, good_artifact())
+    assert scene.job() != 0
+    assert scene.round()["failure_reason"] != "diff_failed"
+
+
+@pytest.mark.parametrize("kind", ["lease_timeout", "busy", "busy_database", "not_found"])
+def test_a_contention_store_failure_propagates_and_does_not_end_the_round(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    from review_respond import job as job_mod
+    from review_respond import store as store_mod
+    from review_respond.errors import CliError
+
+    errors: dict[str, CliError] = {
+        "lease_timeout": CliError("lease_timeout", "simulated"),
+        "busy": CliError("refused", "simulated", reason="busy"),
+        "busy_database": store_mod._busy_error(),  # pyright: ignore[reportPrivateUsage]
+        "not_found": CliError("not_found", "simulated"),
+    }
+
+    def boom(*args: Any, **kw: Any) -> None:
+        raise errors[kind]
+
+    monkeypatch.setattr(job_mod, "store_files", boom)
+    prepare(scene, good_artifact())
+    assert scene.job() != 0
+    row = scene.round()
+    assert row["failure_reason"] != "diff_failed"

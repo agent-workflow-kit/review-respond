@@ -321,12 +321,12 @@ def test_a_failing_cleanup_never_changes_the_jobs_exit_code(job_scene: Scene) ->
     assert ("throwaway_remove_failed", "wt-throwaa2:12") in warnings(job_scene.world)
 
 
-def test_a_job_whose_round_stays_running_cleans_nothing(job_scene: Scene) -> None:
+def test_a_job_whose_round_ends_pending_cleans_nothing(job_scene: Scene) -> None:
     happy(job_scene)
     job_scene.job()
-    assert job_scene.round()["state"] == "running"
-    # the cleanup removes nothing of the running round; the only remove is the diff stage's own
-    # clean checkout, and nothing is listed
+    assert job_scene.round()["state"] == "pending"
+    # the cleanup removes nothing of the pending round (its record is open); the only remove
+    # is the diff stage's own clean checkout, and nothing is listed
     removes = job_scene.calls("wtctl", "remove")
     assert [c.positionals["selector"] for c in removes] == ["wt-cleanaa2"]
     assert job_scene.calls("wtctl", "list") == []
@@ -404,10 +404,10 @@ def test_a_cleanup_that_raises_is_a_warning_and_leaves_the_exit_code_and_the_lea
         pass  # the PR lease was released
 
 
-def test_a_job_whose_round_did_not_end_never_runs_the_cleanup(
+def test_a_job_whose_round_is_pending_never_runs_the_cleanup(
     job_scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = spy_run_pr(monkeypatch)
     happy(job_scene)
     job_scene.job()
-    assert job_scene.round()["state"] == "running" and calls == []
+    assert job_scene.round()["state"] == "pending" and calls == []

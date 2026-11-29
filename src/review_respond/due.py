@@ -21,9 +21,8 @@ nothing is set or cleared for it. Its derived state is shown from the records as
 
 Seams owned by later issues (``RoundFacts`` carries them, all defaulting to "none"):
 
-- ``queued``, ``running``, ``counted`` and (until #29) ``record_open`` come from the rounds table
-  (``rounds.round_facts``).
-- TODO(#29): ``record_open`` (a record pending, pushing or pushed) comes from the records table.
+- ``queued``, ``running``, ``counted`` and ``record_open`` (a record pending, pushing or pushed)
+  come from the rounds and records tables (``rounds.round_facts``).
 - ``agent_busy`` is ``prs.agent_busy``, the last observation of the base agent; its writer, and
   the writer of ``prs.base_agent``, is ``lineage.resolve_base`` (#19).
 - TODO(#37): ``post-attention`` ``round_limit`` fires once when ``apply`` reports ``new_block``.

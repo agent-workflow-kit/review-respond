@@ -15,7 +15,8 @@ Seams owned by later issues:
   and resolves held jobs of escalated rounds (`finalizer.py`). The rounds of closed or merged PRs
   are stopped first, by the same function as `stop` (`stop.py`, actor `auto:review-respond`,
   `cancel_reason: pr_closed`) under the PR's lease taken without waiting; TODO(#37):
-  `post-attention` `pr_closed`. TODO(#29): expiry and the `remote_moved` comparison. The cleanup
+  `post-attention` `pr_closed`. TODO(#31): expiry, the closed-PR end of pending records and the
+  `remote_moved` comparison. The cleanup
   (`cleanup.py`: throwaway removal, fork marks, unknown throwaways, temp files) runs last.
 - Before the due rule, a PR with eligible comments and no round or record in progress gets
   `lineage.resolve_base` (agent-spawn `show`/`list`, wtctl `show`): it stores `prs.base_agent` and
@@ -23,8 +24,8 @@ Seams owned by later issues:
   `lower_failed`, is not due and nothing is set or cleared for it. Forks marked for teardown are
   torn down at the end of a full pass (`lineage.teardown_pass`); TODO(#37): `teardown_refused`
   fires `post-attention` (it is logged as a warning meanwhile).
-- `RoundFacts` come from the rounds table (`rounds.round_facts`); TODO(#29): the open record
-  comes from the records table; `pending_state` log events belong to #29.
+- `RoundFacts` come from the rounds and records tables (`rounds.round_facts`);
+  TODO(#31): the `pending_state` log events belong to the code that moves a record's state.
 - Step 6 (hook delivery) arrives with TODO(#37).
 """
 
@@ -37,7 +38,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import due, lineage, prstate, rounds
+from . import due, lineage, pending, prstate, rounds
 from .audit import format_ts
 from .cleanup import Cleanup
 from .config import Config
@@ -172,9 +173,10 @@ class _Pass:
             held.release()
 
     def record_read(self, stored: StoredPr, read: Any) -> None:
-        # the PR lease serializes the reads of one PR (HandledSet.record_read); TODO(#29):
-        # record_open comes from the records table
-        HandledSet(self.leases[stored.pr]).record_read(stored, read)
+        # the PR lease serializes the reads of one PR (HandledSet.record_read)
+        HandledSet(self.leases[stored.pr], record_open=pending.record_open).record_read(
+            stored, read
+        )
 
     def detection(self) -> Detection:
         return Detection(
@@ -341,7 +343,7 @@ class _Pass:
 
     def housekeeping(self, only: str | None = None) -> None:
         """Reconcile queued rounds, finalize running rounds whose job is gone and resolve held
-        jobs of escalated rounds, after stopping the rounds of closed PRs. TODO(#29): end expired
+        jobs of escalated rounds, after stopping the rounds of closed PRs. TODO(#31): end expired
         and closed records and compare the head of a record's PR (`remote_moved`). Then the cleanup
         (``_cleanup``). A failure of one round is logged and does not stop the
         others."""

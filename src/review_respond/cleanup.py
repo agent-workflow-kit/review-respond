@@ -14,8 +14,10 @@ command that made it (``_job``) and in every ``check``, until it has succeeded.
   confirms the record is ours: ``object_type`` throwaway, ``id`` as asked, labels ``app``, ``role``
   and ``round`` of that round. Any other record is ``skipped`` for good with the warning
   ``unknown_throwaway``. A round stays ``pending`` while its record is ``pending``, ``pushing`` or
-  ``pushed``, so a terminal round implies a terminal record: a ``pushing`` record never loses its
-  throwaways. ``wtctl`` refuses a throwaway something still uses (exit 20 ``in_use``): that is
+  ``pushed``, so a terminal round implies a terminal record (one transaction, ``end_record``,
+  TODO(#31)); the selection also checks the ``records`` table, so an open record never loses its
+  round throwaway whatever the round's state says. ``wtctl`` refuses a throwaway something still
+  uses (exit 20 ``in_use``): that is
   retried every pass and never an error; ``throwaway_stuck`` is logged once after ``STUCK_AFTER``
   passes without success, and the retries go on. Exit 0 and exit 10 (``not_found``) both mean it
   is gone.
@@ -32,16 +34,11 @@ Seams owned by later issues:
   ``throwaway_cleanups`` (role ``clean``, ``pending``) before anything is done with it, removed by
   the stage right after the diff is stored or failed, and by this cleanup once its round is not
   ``queued`` or ``running`` when the stage's own removal failed or the job died.
-- TODO(#29)/TODO(#31): the clean checkout of confirm time is named by
-  ``clean_throwaway_id`` on the record and is removed while the record is ``pending``
-  or ``pushed`` (not ``pushing``). Both are selected from recorded ids, like the round
-  throwaway; ``throwaway_cleanups.role`` already allows ``clean``.
-- TODO(#29): ``end_record`` calls ``Cleanup.run_pr`` after the transaction that ends a record.
-  TODO(#29): re-verify: terminal round implies terminal record (pushing/pending record keeps the
-  round pending); #29 must end the record and settle the round in one transaction and re-check
-  cleanup selection (``tests/test_cleanup.py`` has a tripwire for the day a ``records`` table
-  exists); the role=clean selection (``cleans`` and its ``prs_with_work`` union) is part of it:
-  a clean checkout must never be removed while a pending record needs it.
+- Clean checkouts (``role=clean``) are removed once their round is not ``queued`` or ``running``
+  and no record of the round is ``pushing`` (a clean checkout is removed in ``pending`` or
+  ``pushed``, never while the push is in doubt). TODO(#32): the clean checkout of confirm time is
+  named by ``clean_throwaway_id`` on the record and recorded here like the one of record time.
+- TODO(#31): ``end_record`` calls ``Cleanup.run_pr`` after the transaction that ends a record.
 - TODO(#39): ``prune`` removes unknown-labelled throwaways older than a day and deletes the
   ``throwaway_cleanups`` rows with their rounds (the foreign key cascades).
 """
@@ -84,6 +81,7 @@ _monotonic = time.monotonic  # the clock of PR_BUDGET (tests replace it)
 _WT_RE: Final = re.compile(r"wt-[a-z2-7]{8}")
 _ROUND_RE: Final = re.compile(r"rd-[a-z2-7]{8}")
 _TERMINAL_SQL: Final = ", ".join(f"'{s}'" for s in sorted(TERMINAL_STATES))
+_OPEN_RECORD: Final = "k.state IN ('pending', 'pushing', 'pushed')"
 _FILES: Final = ((PROMPT_DIR, ".md"), (PROFILE_DIR, ".json"), (JOBS_DIR, ".log"))
 
 
@@ -154,10 +152,12 @@ class Cleanup:
             "   AND NOT EXISTS (SELECT 1 FROM throwaway_cleanups c"
             "                   WHERE c.throwaway_id = r.throwaway_id"
             "                   AND (c.state != 'pending' OR c.round != r.id))"
-            # TODO(#29): the role=clean union below must follow the record states too
+            f"   AND NOT EXISTS (SELECT 1 FROM records k WHERE k.round = r.id AND {_OPEN_RECORD})"
             " UNION SELECT r.pr FROM rounds r JOIN throwaway_cleanups c ON c.round = r.id"
             "  WHERE c.role = 'clean' AND c.state = 'pending'"
             "  AND r.state NOT IN ('queued', 'running')"
+            "  AND NOT EXISTS (SELECT 1 FROM records k"
+            "                  WHERE k.round = r.id AND k.state = 'pushing')"
             " UNION SELECT f.pr FROM forks f JOIN rounds r ON r.id = f.round"
             f"  WHERE f.state = 'round' AND r.state IN ({_TERMINAL_SQL})"
             " UNION SELECT p.pr FROM prs p JOIN forks f ON f.agent_id = p.base_agent"
@@ -208,9 +208,7 @@ class Cleanup:
     def _remove_throwaways(self, lease: Lease, pr: str, report: Report) -> None:
         conn: sqlite3.Connection = self.store.conn
         self._started = _monotonic()
-        # TODO(#29): re-verify: terminal round implies terminal record (pushing/pending record
-        # keeps the round pending); #29 must end the record and settle the round in one
-        # transaction and re-check this selection.
+        # a terminal round implies a terminal record; the records table is checked as well
         # The least recently attempted first (a throwaway never looked at has no row), so rows
         # that stay pending cannot starve the ones behind them.
         found = conn.execute(
@@ -219,6 +217,7 @@ class Cleanup:
             " WHERE r.pr = ?"
             f" AND r.state IN ({_TERMINAL_SQL}) AND r.throwaway_id IS NOT NULL"
             " AND (c.throwaway_id IS NULL OR (c.state = 'pending' AND c.round = r.id))"
+            f" AND NOT EXISTS (SELECT 1 FROM records k WHERE k.round = r.id AND {_OPEN_RECORD})"
             " ORDER BY coalesce(c.updated_at, 0), r.ended_at, r.id LIMIT ?",
             (pr, MAX_PER_PR),
         ).fetchall()
@@ -226,13 +225,13 @@ class Cleanup:
         # the clean checkouts of record time (``diffstore.DiffStage``, role ``clean``): recorded
         # before anything was done with them, removed once the round is not queued or running
         # (the stage removes its own right after the diff; this is the leak path)
-        # TODO(#29): a clean checkout must never be removed while a pending record needs it
-        # (the confirm-time checkout is named on the record): re-check this selection with the
-        # record states.
+        # never while a record of the round is ``pushing`` (removed in pending or pushed)
         cleans = conn.execute(
             "SELECT c.round, c.throwaway_id FROM throwaway_cleanups c JOIN rounds r"
             " ON r.id = c.round WHERE r.pr = ? AND c.role = 'clean' AND c.state = 'pending'"
             " AND r.state NOT IN ('queued', 'running')"
+            " AND NOT EXISTS (SELECT 1 FROM records k"
+            "                 WHERE k.round = r.id AND k.state = 'pushing')"
             " ORDER BY c.updated_at, c.throwaway_id LIMIT ?",
             (pr, MAX_PER_PR),
         ).fetchall()

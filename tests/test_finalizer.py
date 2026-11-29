@@ -40,6 +40,7 @@ from tests.test_job import (
     good_artifact,
     make_round,
     script_clean,
+    script_label,
     script_reads,
     script_resume,
     script_show,
@@ -490,7 +491,7 @@ def test_the_finalizer_maps_the_last_run_like_the_job_does(
         assert (row["escalation_reason"], row["escalation_summary"]) == ("q?", "what next")
 
 
-def test_a_done_run_with_a_valid_artifact_is_validated_and_the_round_stays_running(
+def test_a_done_run_with_a_valid_artifact_becomes_pending_once(
     running: Scene, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (running.root / "src").mkdir(exist_ok=True)
@@ -499,13 +500,18 @@ def test_a_done_run_with_a_valid_artifact_is_validated_and_the_round_stays_runni
     script_show(running, show_after(running, artifact=ref))
     wt_show(running)
     script_clean(running)
+    script_label(running)
     assert check(running, capsys)[0] == 0
-    # TODO(#29): the pending record takes over from here
-    assert running.round()["state"] == "running" and running.comment_states()[C1] == "delivered"
-    assert running.temp_files() == [] and "artifact_validated" in warnings(running.world)
+    assert running.round()["state"] == "pending" and running.comment_states()[C1] == "handled"
+    assert running.temp_files() == [] and "pending_recorded" in warnings(running.world)
     wtctl = [c.command for c in calls(running, "wtctl") if c.command != "--version"]
     # the finalizer's own call is the last show; the state-wide cleanup (list) comes after it
-    assert wtctl == ["create", "show", "create", "extract", "remove", "list"]
+    assert wtctl == ["create", "show", "create", "extract", "remove", "label add", "list"]
+    # a later pass finds the round pending: the diff stage is not run again
+    assert check(running, capsys)[0] == 0
+    again = [c.command for c in calls(running, "wtctl") if c.command != "--version"]
+    assert again.count("extract") == 1 and again.count("create") == 2
+    assert running.sql("SELECT count(*) FROM records") == [(1,)]
 
 
 @pytest.mark.parametrize(

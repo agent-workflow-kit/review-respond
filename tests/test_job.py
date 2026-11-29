@@ -367,6 +367,14 @@ def script_clean(
     return path
 
 
+def script_label(sc: Scene) -> None:
+    """The ``pending=<id>`` label ``wtctl label add`` puts on the round throwaway."""
+    sc.fakes.script(
+        "wtctl", "label add",
+        json={"id": "wt-throwaa2", "labels": ["app=review-respond"], "dry_run": False},
+    )  # fmt: skip
+
+
 def happy(sc: Scene, *, artifact: dict[str, Any] | bytes | None = None) -> None:
     """Every call of a round that ends with a valid artifact."""
     (sc.root / "src").mkdir(exist_ok=True)
@@ -376,6 +384,7 @@ def happy(sc: Scene, *, artifact: dict[str, Any] | bytes | None = None) -> None:
     script_clean(sc)
     script_resume(sc)
     script_wait(sc)
+    script_label(sc)
     ref = artifact_file(sc, good_artifact() if artifact is None else artifact)
     script_show(sc, show_after(sc, artifact=ref))
 
@@ -383,15 +392,15 @@ def happy(sc: Scene, *, artifact: dict[str, Any] | bytes | None = None) -> None:
 # ---- the happy path -------------------------------------------------------------------------
 
 
-def test_a_done_run_with_a_valid_artifact_stops_at_the_validated_artifact(scene: Scene) -> None:
+def test_a_done_run_with_a_valid_artifact_becomes_a_pending_record(scene: Scene) -> None:
     happy(scene)
     assert scene.job() == 0
     row = scene.round()
-    # TODO(#29): the pending record takes over from here
-    assert (row["state"], row["agent_id"], row["throwaway_id"]) == ("running", FORK, "wt-throwaa2")
+    assert (row["state"], row["agent_id"], row["throwaway_id"]) == ("pending", FORK, "wt-throwaa2")
     assert row["head_sha"] == HEAD and row["counted"] == 1
     assert json.loads(row["comment_ids"]) == [C1]
-    assert scene.comment_states()[C1] == "delivered"
+    assert scene.comment_states()[C1] == "handled"
+    assert scene.sql("SELECT round, state, pr FROM records") == [(scene.rid, "pending", PR7)]
     assert scene.sql("SELECT agent_id, state, source, round FROM forks") == [
         (FORK, "round", BASE, scene.rid)
     ]
@@ -407,7 +416,11 @@ def test_a_done_run_with_a_valid_artifact_stops_at_the_validated_artifact(scene:
         ("wtctl", "create"),
         ("wtctl", "extract"),
         ("wtctl", "remove"),
+        ("wtctl", "label add"),
     ]
+    (record_id,) = scene.sql("SELECT id FROM records")[0]
+    label = scene.calls("wtctl", "label add")[0]
+    assert label.argv[:4] == ["label", "add", "wt-throwaa2", f"pending={record_id}"]
 
 
 def test_the_session_flags_labels_and_cwd_of_the_fork(scene: Scene) -> None:
@@ -1427,7 +1440,7 @@ def test_an_internal_failure_logs_the_exception_type(
 
 @pytest.mark.parametrize(
     "outcome, code, state",
-    [("blocked", 13, "escalated"), ("done", 0, "running")],
+    [("blocked", 13, "escalated"), ("done", 0, "pending")],
     ids=["escalated", "done-validated"],
 )
 def test_a_wait_that_returns_a_real_outcome_after_sigterm_is_mapped_not_discarded(
@@ -1445,6 +1458,7 @@ def test_a_wait_that_returns_a_real_outcome_after_sigterm_is_mapped_not_discarde
     script_wait(scene, outcome, sleep=2.0)
     if outcome == "done":
         script_clean(scene)
+        script_label(scene)
         script_show(scene, show_after(scene, artifact=artifact_file(scene, good_artifact())))
     proc = start_job(scene)
     wait_for(scene, "agent-spawn", "wait")
@@ -1522,7 +1536,7 @@ def test_a_throwaway_root_of_exactly_the_selection_size_is_usable(scene: Scene) 
     scene.root = root_of(scene, 1024)
     happy(scene)
     assert scene.job() == 0
-    assert scene.round()["state"] == "running"
+    assert scene.round()["state"] == "pending"
     assert scene.round()["agent_id"] == FORK
 
 
@@ -1844,8 +1858,8 @@ def test_a_seen_comment_is_delivered_only_to_an_include_existing_round(
     if include:
         happy(sc)
         assert sc.job() == 0
-        assert sc.round()["state"] == "running"
-        assert sc.comment_states()[C1] == "delivered"
+        assert sc.round()["state"] == "pending"
+        assert sc.comment_states()[C1] == "handled"
     else:
         script_reads(sc)
         assert sc.job() == 0
