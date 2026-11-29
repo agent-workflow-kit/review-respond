@@ -334,9 +334,13 @@ def process_state(pid: int) -> str | None:
     return text.rsplit(")", 1)[1].split()[0]
 
 
-def test_cleanup_kills_a_member_that_outlived_its_exited_leader(procs: ProcRegistry) -> None:
+def test_cleanup_kills_a_member_that_outlived_its_exited_leader(
+    procs: ProcRegistry, tmp_path: Path
+) -> None:
+    script = tmp_path / "leader.sh"  # a file, not `-c`: the guard refuses `$` in -c strings
+    script.write_text("sleep 60 >/dev/null 2>&1 &\necho $!\n")
     leader = subprocess.Popen(
-        ["bash", "-c", "sleep 60 >/dev/null 2>&1 & echo $!"],
+        ["bash", str(script)],
         stdout=subprocess.PIPE,
         start_new_session=True,
     )

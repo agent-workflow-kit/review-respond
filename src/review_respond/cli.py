@@ -17,6 +17,7 @@ from .actor import check_decision_ids, check_human_only, default_actor, parse_ac
 from .audit import AuditLog, JsonlFile, LogWriter, open_jsonl_files
 from .check import handle as handle_check
 from .config import ConfigError, LoadedConfig, load_config
+from .cron import handle as handle_cron
 from .durations import parse_duration, parse_since
 from .errors import CliError, error_envelope
 from .job import handle as handle_job
@@ -39,6 +40,7 @@ Handler = Callable[[Context, argparse.Namespace], Outcome]
 HANDLERS: dict[str, Handler] = {
     "_job": handle_job,
     "check": handle_check,
+    "cron": handle_cron,
     "list": handle_list,
     "respond": handle_respond,
     "show": handle_show,

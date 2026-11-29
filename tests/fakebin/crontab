@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Fake crontab: the user's table is the file ``crontab.txt`` in the test's private state directory.
+
+The tests never run the real ``crontab`` (the guard in tests/harness/guard.py refuses it). Accepted
+forms are the ones review-respond uses: ``crontab -l`` (exit 1 with ``no crontab for`` when there is
+none), ``crontab -`` (replace the table with stdin) and ``crontab -r`` (remove it). Anything else is
+a violation the test harness reports at teardown. ``crontab.fail.json`` ({"-l": {"exit": 1,
+"stderr": "..."}, "-": ..., "-r": ...}) makes one form fail, and a form may carry "times" (how
+many calls fail, default always). ``tests/harness/crontabfake.py`` drives this file.
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+STATE = Path((HERE / "fakebin.state").read_text().strip())
+TABLE = STATE / "crontab.txt"
+
+
+def log(name: str, record: dict) -> None:
+    with open(STATE / name, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record) + "\n")
+
+
+def violation(argv: list, message: str) -> int:
+    log(
+        "violations.jsonl",
+        {"tool": "crontab", "kind": "usage", "argv": argv, "message": message},
+    )
+    sys.stderr.write(f"crontab: usage: {message}\n")
+    return 2
+
+
+def injected(form: str) -> int | None:
+    path = STATE / "crontab.fail.json"
+    if not path.exists():
+        return None
+    doc = json.loads(path.read_text())
+    spec = doc.get(form)
+    if spec is None:
+        return None
+    left = spec.get("times")
+    if left is not None:
+        if left <= 0:
+            return None
+        spec["times"] = left - 1
+        path.write_text(json.dumps(doc))
+    sys.stderr.write(spec.get("stderr", ""))
+    return int(spec.get("exit", 1))
+
+
+def replace_table(data: bytes) -> None:
+    tmp = TABLE.with_name("crontab.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, TABLE)
+
+
+def main(argv: list) -> int:
+    form = argv[1] if len(argv) == 2 else None
+    stdin = b""
+    if form == "-":
+        stdin = sys.stdin.buffer.read()
+    log(
+        "crontab.calls.jsonl",
+        {
+            "argv": argv,
+            "stdin_hex": stdin.hex() if form == "-" else None,
+            "env": dict(os.environ),
+            "table_hex": TABLE.read_bytes().hex() if TABLE.exists() else None,
+        },
+    )
+    if form not in ("-l", "-", "-r"):
+        return violation(argv, "only -l, - and -r are used")
+    failed = injected(form)
+    if failed is not None:
+        return failed
+    if form == "-l":
+        if not TABLE.exists():
+            sys.stderr.write("crontab: no crontab for fake\n")
+            return 1
+        sys.stdout.buffer.write(TABLE.read_bytes())
+        return 0
+    if form == "-r":
+        if not TABLE.exists():
+            sys.stderr.write("crontab: no crontab for fake\n")
+            return 1
+        TABLE.unlink()
+        return 0
+    if stdin and not stdin.endswith(b"\n"):
+        # cron refuses a table whose last line has no newline
+        sys.stderr.write("crontab: new crontab file is missing newline before EOF\n")
+        return 1
+    replace_table(stdin)
+    return 0
+
+
+sys.exit(main(sys.argv))

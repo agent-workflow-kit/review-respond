@@ -40,13 +40,20 @@ def quick(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gateway_mod, "_KILL_WAIT", 0.3)
 
 
+def bash_script(tmp_path: Path, body: str) -> list[str]:
+    """``bash <file>``: the guard refuses `bash -c` strings with `$`, backticks or globs."""
+    path = tmp_path / f"script{len(list(tmp_path.glob('script*')))}.sh"
+    path.write_text(body + "\n")
+    return ["bash", str(path)]
+
+
 def test_a_member_that_escaped_the_group_cannot_hang_the_call(
-    gateway: Gateway, quick: None
+    gateway: Gateway, quick: None, tmp_path: Path
 ) -> None:
     """A grandchild with setsid holds the pipe after its group is killed: return anyway."""
     began = time.monotonic()
     result = gateway.run(
-        ["bash", "-c", "setsid sleep 30 & echo $!; sleep 0.2; exit 0"], timeout=0.5
+        bash_script(tmp_path, "setsid sleep 30 & echo $!; sleep 0.2; exit 0"), timeout=0.5
     )
     took = time.monotonic() - began
     escaped = int(result.stdout.split()[0])
@@ -59,11 +66,11 @@ def test_a_member_that_escaped_the_group_cannot_hang_the_call(
 
 
 def test_members_that_ignore_sigterm_do_not_survive_a_timeout(
-    gateway: Gateway, quick: None
+    gateway: Gateway, quick: None, tmp_path: Path
 ) -> None:
     """The leader dies on SIGTERM and the member detached its pipes: SIGKILL still reaches it."""
     result = gateway.run(
-        ["bash", "-c", "(trap '' TERM; exec sleep 30) >/dev/null 2>&1 & echo $!; sleep 60"],
+        bash_script(tmp_path, "(trap '' TERM; exec sleep 30) >/dev/null 2>&1 & echo $!; sleep 60"),
         timeout=0.5,
     )
     member = int(result.stdout.split()[0])
@@ -239,8 +246,8 @@ def test_max_output_refuses_stdin(gateway: Gateway) -> None:
         gateway.run(["cat"], stdin="x", max_output=10)
 
 
-def test_deeply_nested_json_output_does_not_raise(gateway: Gateway) -> None:
-    result = gateway.run(["bash", "-c", "head -c 100000 /dev/zero | tr '\\0' '['"])
+def test_deeply_nested_json_output_does_not_raise(gateway: Gateway, tmp_path: Path) -> None:
+    result = gateway.run(bash_script(tmp_path, "head -c 100000 /dev/zero | tr '\\0' '['"))
     assert result.json is None and result.json_error is not None
 
 

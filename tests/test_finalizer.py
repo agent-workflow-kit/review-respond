@@ -378,9 +378,9 @@ def test_a_job_that_takes_its_lease_while_jobsctl_is_asked_keeps_the_round(
 ) -> None:
     """The reconcile takes the round's lease before it writes: a job that holds it wins."""
     scene.sql("UPDATE rounds SET job_id = ?", JOB)
+    gate = scene.root.parent / "jobsctl-show-may-answer"  # the fake answers once this exists
     scene.fakes.script(
-        "jobsctl", "show", json=job_doc(status="failed", detail=True),
-        sleep=1.0,
+        "jobsctl", "show", json=job_doc(status="failed", detail=True), wait_for=gate,
     )  # fmt: skip
     got: list[bool] = []
     release = threading.Event()
@@ -393,10 +393,12 @@ def test_a_job_that_takes_its_lease_while_jobsctl_is_asked_keeps_the_round(
         try:
             lease = store.try_acquire(round_lease_key(scene.rid), heartbeat=None)
             got.append(lease is not None)
+            gate.touch()  # now jobsctl may answer: the lease is already taken
             release.wait(30)
             if lease is not None:
                 lease.release()
         finally:
+            gate.touch()  # never leave the fake waiting, whatever failed above
             store.close()
 
     t = threading.Thread(target=late_job)

@@ -9,9 +9,9 @@ Rules while active:
 - an executable is resolved (PATH-relative names too, then symlinks) and must lie under an allowed
   directory (the fakes, the interpreter and its prefixes, the test's private root, the standard
   system directories); its resolved name must not be a sibling program (forgectl, agent-spawn,
-  pr-comment, wtctl, jobsctl, claude-session) unless it lives in a directory of fakes the test
-  installed, nor one of forge, terminal and network clients (gh, glab, claude, termctl, tmux, ssh,
-  curl, wget);
+  pr-comment, wtctl, jobsctl, claude-session) or ``crontab`` unless it lives in a directory of
+  fakes the test installed, nor one of forge, terminal and network clients (gh, glab, claude,
+  termctl, tmux, ssh, curl, wget);
 - shells and ``env`` (sh, bash, dash, zsh, env, ...) are scanned: every argv token and every word
   of a ``-c`` string is checked for those names, so ``shell=True`` and ``env forgectl`` do not slip
   through;
@@ -45,8 +45,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+# ``crontab`` is guarded like a sibling: it is only ever the fake a test installed, because the real
+# one edits the user's crontab (a probe once did exactly that).
 SIBLINGS = frozenset(
-    {"forgectl", "agent-spawn", "pr-comment", "wtctl", "jobsctl", "claude-session"}
+    {"forgectl", "agent-spawn", "pr-comment", "wtctl", "jobsctl", "claude-session", "crontab"}
 )
 NEVER = frozenset({"gh", "glab", "claude", "termctl", "tmux", "ssh", "curl", "wget"})
 LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost", ""})
@@ -54,8 +56,19 @@ LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost", ""})
 
 SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "fish", "csh", "tcsh", "env", "busybox"})
 LAUNCHERS = SHELLS | frozenset(
-    {"nice", "timeout", "xargs", "nohup", "setsid", "stdbuf", "command", "exec"}
-)
+    {
+        "nice", "timeout", "xargs", "nohup", "setsid", "stdbuf", "command", "exec",
+        "flock", "taskset", "ionice", "chrt", "find", "sudo", "su", "script", "perl", "awk",
+        "gawk", "mawk", "parallel", "ruby", "node", "busybox",
+    }
+)  # fmt: skip
+LAUNCHER_PREFIXES = ("python",)  # python, python3, python3.12: they can run any program
+# A `-c` string of these shells that holds one of these characters cannot be checked word by word
+# (parameter and command expansion, globbing build a name the scan never sees): refused.
+INDECIDABLE_SHELLS = frozenset({"sh", "bash", "dash", "zsh"})
+INDECIDABLE_CHARS = frozenset("$`*?[")
+INTERPRETERS = frozenset({"perl", "ruby", "node", "awk", "gawk", "mawk"})  # and python*
+PLAIN_PATH = re.compile(r"[\w./+-]+")
 SYSTEM_DIRS = (
     "/usr/bin",
     "/usr/sbin",
@@ -112,11 +125,53 @@ def _env_map(env: Mapping[Any, Any] | None) -> dict[str, str]:
     return {_text(k): _text(v) for k, v in source.items()}
 
 
+def _is_launcher(names: set[str]) -> bool:
+    return bool(names & LAUNCHERS) or any(n.startswith(LAUNCHER_PREFIXES) for n in names)
+
+
+def _is_cluster(token: str, letters: str) -> bool:
+    """A short-option cluster such as ``-c``, ``-lc`` or ``-Ic`` holding one of ``letters``."""
+    return (
+        token.startswith("-") and not token.startswith("--") and bool(set(letters) & set(token[1:]))
+    )
+
+
+def _scan_code_strings(
+    names: set[str], tokens: Sequence[str], *, own_python: bool = False
+) -> tuple[list[str], list[str]]:
+    """Code strings handed to a shell and to an interpreter, wherever they sit in the argv.
+
+    A shell (or ``su``) named by any token, not only the program, is followed to its ``-c`` string;
+    perl, ruby, node, awk and python* are followed to their ``-c``/``-e``/``-E`` string."""
+    shell_strings: list[str] = []
+    code_strings: list[str] = []
+    for index, token in enumerate(tokens):
+        base = {Path(token).name} | (names if index == 0 else set())
+        is_shell = bool(base & (INDECIDABLE_SHELLS | {"su"}))
+        is_interp = any(n in INTERPRETERS or n.startswith("python") for n in base)
+        if not (is_shell or is_interp):
+            continue
+        if is_interp and not is_shell and index == 0 and own_python:
+            continue  # the test run's own interpreter, started directly (never via a launcher)
+        for j in range(index + 1, len(tokens) - 1):
+            if is_shell and _is_cluster(tokens[j], "c"):
+                shell_strings.append(tokens[j + 1])
+            if is_interp and _is_cluster(tokens[j], "ceE"):
+                code_strings.append(tokens[j + 1])
+    return shell_strings, code_strings
+
+
 def _resolve(executable: str, env: dict[str, str]) -> Path | None:
     if "/" in executable:
         return Path(os.path.abspath(executable))
     found = shutil.which(executable, path=env.get("PATH", ""))
     return Path(os.path.abspath(found)) if found else None
+
+
+def _also_searched(name: str, env: dict[str, str]) -> list[Path]:
+    """Where ``posix_spawnp`` may find ``name``: through this process's PATH as well."""
+    found = shutil.which(name, path=os.environ.get("PATH", ""))
+    return [Path(os.path.abspath(found))] if found else []
 
 
 def _allowed_roots(state: GuardState) -> list[Path]:
@@ -152,7 +207,15 @@ def _forbidden_words(state: GuardState, text: str, env: dict[str, str]) -> set[s
     return found
 
 
-def check_exec(executable: Any, argv: Sequence[Any] | None, env: Mapping[Any, Any] | None) -> None:
+def check_exec(
+    executable: Any,
+    argv: Sequence[Any] | None,
+    env: Mapping[Any, Any] | None,
+    *,
+    parent_path: bool = False,
+) -> None:
+    """``parent_path``: the program is started with ``posix_spawnp``, which searches the PATH of
+    this process, not the one of ``env``: a bare name must then be safe under both."""
     state = _state
     if state is None:
         return
@@ -175,13 +238,35 @@ def check_exec(executable: Any, argv: Sequence[Any] | None, env: Mapping[Any, An
         )
     if siblings and real is not None and real.name in SIBLINGS and not _in_fakes(state, real):
         raise _violate(state, f"{sorted(siblings)} is a link to {real}: only the fakes may run")
+    if parent_path and "/" not in (exe or arg0):
+        for found in _also_searched(exe or arg0, env_map):
+            if names & SIBLINGS and not _in_fakes(state, found):
+                raise _violate(
+                    state,
+                    f"{sorted(names & SIBLINGS)} resolves to {found} on the parent's PATH:"
+                    " only the installed fakes may run",
+                )
     if (
         real is not None
         and real.exists()
         and not any(real.is_relative_to(r) for r in _allowed_roots(state))
     ):
         raise _violate(state, f"{real} is outside the directories tests may execute from")
-    if names & LAUNCHERS:
+    shell_strings, code_strings = _scan_code_strings(
+        names,
+        tokens,
+        own_python=real is not None and real == Path(os.path.realpath(sys.executable)),
+    )
+    for command in shell_strings:
+        if INDECIDABLE_CHARS & set(command):
+            raise _violate(
+                state,
+                f"a shell -c string with $, a backtick or a glob is undecidable: {command[:60]!r}",
+            )
+    for code in code_strings:
+        if not PLAIN_PATH.fullmatch(code):
+            raise _violate(state, f"an interpreter -c/-e code string is undecidable: {code[:60]!r}")
+    if _is_launcher(names):
         for token in tokens[1:]:
             bad = _forbidden_words(state, token, env_map)
             if bad:
@@ -248,7 +333,9 @@ def _hook(event: str, args: tuple[Any, ...]) -> None:
         return
     if event == "subprocess.Popen":
         check_exec(args[0], args[1], args[3])
-    elif event in ("os.exec", "os.posix_spawn"):
+    elif event == "os.posix_spawn":
+        check_exec(args[0], args[1], args[2], parent_path=True)
+    elif event == "os.exec":
         check_exec(args[0], args[1], args[2])
     elif event == "os.spawn":
         check_exec(args[1], args[2], args[3])

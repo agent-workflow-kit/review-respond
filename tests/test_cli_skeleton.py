@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -40,6 +41,7 @@ from review_respond.output import (
 )
 
 from .harness import schemas
+from .harness.childenv import child_path, real_crontabs
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFS = json.loads((ROOT / "schemas" / "defs.json").read_text())["$defs"]
@@ -128,8 +130,9 @@ def test_job_is_hidden_from_top_level_help(capsys: pytest.CaptureFixture[str]) -
 
 
 # validate is implemented (tests/test_validate.py), check, list and show in tests/test_check.py,
-# the hidden _job in tests/test_job.py, respond and stop in tests/test_respond.py and test_stop.py
-IMPLEMENTED = {"validate", "check", "list", "show", "_job", "respond", "stop"}
+# the hidden _job in tests/test_job.py, respond and stop in tests/test_respond.py and test_stop.py,
+# cron in tests/test_cron.py
+IMPLEMENTED = {"validate", "check", "list", "show", "_job", "respond", "stop", "cron"}
 
 
 @pytest.mark.parametrize("command", [c for c in [*COMMANDS, "_job"] if c not in IMPLEMENTED])
@@ -729,7 +732,7 @@ def run_subprocess(tmp_path: Path, *argv: str) -> subprocess.CompletedProcess[st
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(home / "config"),
         "XDG_STATE_HOME": str(home / "state"),
-        "PATH": "/usr/bin:/bin",
+        "PATH": child_path(tmp_path),  # no real crontab: validate runs `crontab -l`
         "LC_ALL": "C",
     }
     return subprocess.run(
@@ -762,12 +765,31 @@ def test_subprocess_result_file_and_unimplemented(tmp_path: Path) -> None:
 
 
 def test_subprocess_validate_without_siblings_fails_its_checks(tmp_path: Path) -> None:
-    # PATH is /usr/bin:/bin: no sibling is installed, so the dependencies check fails (exit 12)
+    # PATH holds only a stub crontab: no sibling is installed, so the dependencies check fails (12)
     result = tmp_path / "r.json"
     proc = run_subprocess(tmp_path, "validate", "--json", "--result-file", str(result))
     assert proc.returncode == 12
     assert result.read_text() == proc.stdout
     assert json.loads(proc.stdout)["ok"] is False
+
+
+def test_a_child_process_can_never_reach_a_real_crontab(tmp_path: Path) -> None:
+    """The guard does not cover children: their PATH must hold no real crontab (R9)."""
+    for path in (child_path(tmp_path), subprocess_env(tmp_path)["PATH"]):
+        assert real_crontabs(path) == []
+        found = shutil.which("crontab", path=path)
+        assert found is not None and Path(found).read_text().count("test stub") == 1
+    # the detector itself: a link to, or a copy of, anything that is not the stub is found
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "crontab").write_text("#!/bin/sh\nexit 0\n")
+    (other / "crontab").chmod(0o755)
+    assert real_crontabs(str(other)) == [str((other / "crontab").resolve())]
+    assert real_crontabs(f"{child_path(tmp_path)}{os.pathsep}{other}") != []
+    link = tmp_path / "linked"
+    link.mkdir()
+    (link / "crontab").symlink_to(Path(child_path(tmp_path)) / "crontab")
+    assert real_crontabs(str(link)) != []  # a link is never accepted, even to the stub
 
 
 # ---- every error code has a producer here or a tracked owner ---------------------------------
@@ -824,7 +846,7 @@ def subprocess_env(tmp_path: Path) -> dict[str, str]:
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(home / "config"),
         "XDG_STATE_HOME": str(home / "state"),
-        "PATH": "/usr/bin:/bin",
+        "PATH": child_path(tmp_path),
         "LC_ALL": "C",
     }
 
@@ -1121,7 +1143,8 @@ def test_dry_run_is_accepted_only_where_documented(
 ) -> None:
     code = run(capsys, *argv_for(command, "--dry-run"))[0]
     # `check --dry-run` is implemented: with no state directory it prints an empty result;
-    # `respond` and `stop` have nothing stored to answer from: exit 10 `not_found`
+    # `respond` and `stop` have nothing stored to answer from: exit 10 `not_found`; `cron` stops
+    # at exit 1 because no review-respond executable is on the test PATH (nothing is written)
     expected = 0 if command == "check" else 10 if command in ("respond", "stop") else 1
     assert code == (expected if command in DRY_RUN else 2)
 
