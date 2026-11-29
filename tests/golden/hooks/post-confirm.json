@@ -1,0 +1,23 @@
+{
+  "commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
+  "dedupe_key": "rp-abcdefgh.done",
+  "event_id": "ev-aaaaaaaaaaaaaaaa",
+  "hook": "post-confirm",
+  "labels": [
+    "pr=git.example.test/org/repo#7",
+    "repo=h/org/repo",
+    "round=rd-abcdefgh",
+    "pending=rp-abcdefgh"
+  ],
+  "object_id": "rp-abcdefgh",
+  "object_type": "pending",
+  "pending_id": "rp-abcdefgh",
+  "pr": "git.example.test/org/repo#7",
+  "pushed": true,
+  "reads_third_party": true,
+  "replies_posted": 1,
+  "replies_skipped": 0,
+  "repo": "h/org/repo",
+  "tainted": true,
+  "tool": "review-respond"
+}

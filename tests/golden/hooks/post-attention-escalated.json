@@ -1,0 +1,22 @@
+{
+  "dedupe_key": "rd-abcdefgh.escalated.0",
+  "details": {
+    "cause": "agent",
+    "round_id": "rd-abcdefgh"
+  },
+  "event_id": "ev-aaaaaaaaaaaaaaaa",
+  "hook": "post-attention",
+  "labels": [
+    "pr=git.example.test/org/repo#7",
+    "owner=review-respond",
+    "repo=git.example.test/org/repo",
+    "round=rd-abcdefgh"
+  ],
+  "object_id": "rd-abcdefgh",
+  "object_type": "round",
+  "reads_third_party": true,
+  "reason": "escalated",
+  "repo": "git.example.test/org/repo",
+  "tainted": true,
+  "tool": "review-respond"
+}

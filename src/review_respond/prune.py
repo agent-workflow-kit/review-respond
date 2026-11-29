@@ -30,7 +30,10 @@ Every file removal goes through ``StateDir`` (relative to the held directory des
 refuses anything but plain files of this user); every row removal is one lease-checked
 transaction whose ``DELETE`` repeats the selection conditions.
 
-Seams: TODO(#35) delivered outbox rows (the table arrives with the hooks).
+Delivered outbox rows older than the cutoff go with ``prs`` rows and the other bookkeeping (step 5),
+except the rows that are a ``once`` marker of an object that still exists (a
+``confirm_incomplete`` of a record that is still stored, an ``ineligible_comment`` of a stored PR):
+removing one would let the same cause fire again. An event not yet delivered is never removed.
 """
 
 from __future__ import annotations
@@ -185,6 +188,7 @@ class _Prune:
             self._forks()
             self._prs()
             self._access_cache()
+            self._outbox()
             self._leases()
         self._orphan_files()
         return self.report
@@ -584,6 +588,19 @@ class _Prune:
             tx.execute(
                 "DELETE FROM access_cache WHERE fetched_at > ? OR ? - fetched_at >= ?",
                 (self.now, self.now, ttl.total_seconds()),
+            )
+
+    def _outbox(self) -> None:
+        assert self.lease is not None
+        self.lease.renew()
+        with self.lease.transaction() as tx:
+            tx.execute(
+                "DELETE FROM outbox WHERE delivered_at IS NOT NULL AND delivered_at < ?"
+                " AND NOT (reason = 'confirm_incomplete'"
+                "          AND EXISTS (SELECT 1 FROM records k WHERE k.id = outbox.object_id))"
+                " AND NOT (reason = 'ineligible_comment'"
+                "          AND EXISTS (SELECT 1 FROM prs p WHERE p.pr = outbox.object_id))",
+                (self.cutoff,),
             )
 
     def _leases(self) -> None:

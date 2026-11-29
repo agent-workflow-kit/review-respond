@@ -5,6 +5,7 @@ Settle and round start, confirm). A hook is a script under the test's private di
 from __future__ import annotations
 
 import json
+import re
 import stat
 from pathlib import Path
 from typing import Any
@@ -268,7 +269,7 @@ HUMAN = ("--actor", "human:tester", "--yes")
 
 
 def test_a_pre_push_veto_exits_11_and_leaves_the_record_pending(
-    world: World, capsys: pytest.CaptureFixture[str], seeded: Harness
+    world: World, capsys: pytest.CaptureFixture[str], seeded: Harness, golden: Any
 ) -> None:
     rid = armed(world, seeded)
     script, saved = recorder(
@@ -280,6 +281,8 @@ def test_a_pre_push_veto_exits_11_and_leaves_the_record_pending(
     payload = json.loads(saved.read_text())
     schemas.validate("review-respond/hooks/pre-push.json", payload)
     assert payload["pending_id"] == rid and payload["pr"] == PR7
+    text = json.dumps(payload).replace(rid, "rp-abcdefgh")
+    golden.hook("pre-push", json.loads(re.sub(r"rd-[a-z2-7]{8}", "rd-abcdefgh", text)))
     assert payload["files_changed"] == 0 and payload["diff_sha256"] is None  # no diff: every record
     assert payload["sensitive"] is False and payload["actor_class"] == "human"
     (entry,) = [a for a in audit_lines(world) if a["action"] == "confirm"]

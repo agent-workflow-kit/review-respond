@@ -301,3 +301,55 @@ def test_finishing_a_record_queues_post_confirm_in_its_transaction(env: Env) -> 
 
 
 # ---- the other causes ------------------------------------------------------------------------
+
+
+# ---- golden payloads --------------------------------------------------------------------------
+
+
+def masked(doc: dict[str, Any]) -> dict[str, Any]:
+    text = json.dumps(doc)
+    text = re.sub(r"rd-[a-z2-7]{8}", "rd-abcdefgh", text)
+    text = re.sub(r"rp-[a-z2-7]{8}", "rp-abcdefgh", text)
+    text = re.sub(r"ev-[a-z2-7]{16}", "ev-aaaaaaaaaaaaaaaa", text)
+    return json.loads(text)  # type: ignore[no-any-return]
+
+
+def test_golden_post_pending(env: Env, golden: Any) -> None:
+    record(env)
+    (row,) = rows(env)
+    golden.hook("post-pending", masked(row["payload"]))
+
+
+def test_golden_post_confirm(env: Env, golden: Any) -> None:
+    record_id = record(env)
+    with env.store.transaction() as conn:
+        conn.execute("UPDATE records SET state = 'pushed', commit_sha = ?", ("d" * 40,))
+        conn.execute("UPDATE record_replies SET status = 'posted' WHERE position = 0")
+        conn.execute("UPDATE record_replies SET status = 'skipped' WHERE position = 1")
+    rec = get_record(env.store.conn, record_id)
+    assert rec is not None and env.lease is not None
+    with env.lease.transaction() as conn:
+        recordcmd.finish_pushed(env.lease, conn, rec, env.rounds)
+    (row,) = rows(env, "hook = 'post-confirm'")
+    golden.hook("post-confirm", masked(row["payload"]))
+
+
+@pytest.mark.parametrize("name", ["escalated", "failed", "pending_expired", "remote_moved"])
+def test_golden_post_attention(env: Env, golden: Any, name: str) -> None:
+    if name == "escalated":
+        env.reach("escalated")
+    elif name == "failed":
+        env.reach("failed")
+    else:
+        record_id = record(env)
+        assert env.lease is not None
+        if name == "pending_expired":
+            end_record(env.lease, record_id, "expired")
+        else:
+            note_moved(env.lease, record_id, "b" * 40)
+    (row,) = rows(env, f"reason = '{name}'")
+    golden.check(
+        f"hooks/post-attention-{name}",
+        masked(row["payload"]),
+        "review-respond/hooks/post-attention.json",
+    )

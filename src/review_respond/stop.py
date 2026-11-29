@@ -18,7 +18,8 @@ jobsctl and agent-spawn stop themselves. A failed sibling call leaves the flag s
 through the job, the finalizer or the queued reconcile) and exits 12 ``lower_failed``.
 
 The sweep (``check`` housekeeping) calls the same function with the actor ``auto:review-respond``
-and the reason ``pr_closed``. TODO(#37): ``post-attention`` ``pr_closed`` once per ended round;
+and the reason ``pr_closed``. ``post-attention`` ``pr_closed`` is queued once per ended round, by
+the default end step of ``Rounds`` (``outbox.end_step``).
 The pending record of a closed PR is ended by ``recordend.end_record``, not here.
 """
 

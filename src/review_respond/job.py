@@ -16,9 +16,9 @@ Boundaries (what this module does not do):
   pending record, the comments ``handled`` and the round ``pending`` are one transaction
   (``Rounds.to_pending`` with ``pending.insert_record``); then the round throwaway gets the
   ``pending=<id>`` label (best effort). The round no longer runs, so the finalizer never repeats
-  the stage. ``post-pending`` is TODO(#37). The job removes its prompt and profile files.
-- ``post-attention`` and the other hooks are TODO(#37) (the ``extra`` step of each ending
-  transition).
+  the stage. ``post-pending`` is queued with the record. The job removes its prompt and profile files.
+- ``post-attention`` is queued by the default ``extra`` step of each ending transition
+  (``outbox.end_step``).
 - Throwaway removal and the fork marks of an ended round are ``cleanup.py`` (#26): the job runs
   it for its own PR once the round is terminal and its leases are released; the fork is torn down
   by the next ``check``. A job that dies leaves the temp files of its round to the sweep of the
@@ -412,7 +412,7 @@ class Job:
         if row.state != "queued":
             return 0
         if row.cancel_requested_at is not None:
-            self.rounds.cancel_flagged(self.rid)  # TODO(#37): post-attention extra
+            self.rounds.cancel_flagged(self.rid)
             return 0
         deps.require(self.gw, "forgectl", "wtctl")
         deps.require(self.spawn_gw, "agent-spawn")
@@ -478,9 +478,9 @@ class Job:
     def _queued_failed(self, why: str, error: CliError | None = None) -> int:
         self._warn(why)
         if self._row().cancel_requested_at is not None:
-            self.rounds.cancel_flagged(self.rid)  # the stop flag wins; TODO(#37): extra
+            self.rounds.cancel_flagged(self.rid)  # the stop flag wins
             return 0
-        self.rounds.fail_queued(self.rid)  # TODO(#37): post-attention extra
+        self.rounds.fail_queued(self.rid)
         if error is not None and error.code == "state_unsafe":
             raise error
         return 1
@@ -504,7 +504,7 @@ class Job:
     def _read_failed(self, *, counted_by_detect: bool, before: int) -> int:
         if not counted_by_detect or self._failures() == before:
             self._count_failure()
-        self.rounds.cancel_read_failed(self.rid)  # TODO(#37): post-attention extra
+        self.rounds.cancel_read_failed(self.rid)
         return 0
 
     def _ref_ok(self, ref: str) -> bool:
@@ -644,7 +644,7 @@ class Job:
 
     def finish(self, end: RunEnd, escalation: tuple[str | None, str | None] = (None, None)) -> int:
         """``finish_round`` for a run that did not end ``done``: apply the table, answer the
-        job's exit code (the finalizer's too). TODO(#37): the ``post-attention`` extra step."""
+        job's exit code (the finalizer's too)."""
         moved: Transition = self.rounds.finish_run(self.rid, end, escalation=escalation)
         self.agent_done = True
         if not moved.changed:
