@@ -195,6 +195,18 @@ def test_redo_of_an_expired_record_works_once(
     assert run(capsys, "reject", rid, "--redo", config=config)[1]["noop"] is True
 
 
+def test_redo_of_an_expired_record_reports_the_state_it_stays_in(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = seed(world, seeded)
+    set_state(world, rid, "expired")
+    code, doc, out = run(capsys, "reject", rid, "--redo", "--dry-run", config=config)
+    assert code == 0 and doc["state"] == "expired" and doc["noop"] is False
+    code, doc, out = run(capsys, "reject", rid, "--redo", config=config)
+    assert code == 0 and doc["state"] == "expired" and doc["comments_unhandled"] == 2
+    assert rec(seeded, rid).state == "expired"
+
+
 @pytest.mark.parametrize("to_state", ["pushing", "pushed", "done"])
 @pytest.mark.parametrize("redo", [False, True])
 def test_reject_of_a_record_past_pending_is_not_pending(
@@ -280,6 +292,30 @@ def test_edit_by_an_automatic_actor_is_refused_with_exit_13(
         args = ("edit", rid, "--reply", C1, "--body-file", body, "--actor", actor)
         assert run(capsys, *args, config=config)[0] == 13
     assert rec(seeded, rid) == before
+
+
+def test_edit_by_an_automatic_actor_with_a_missing_file_is_still_exit_13(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness, tmp_path: Path
+) -> None:
+    rid = seed(world, seeded)
+    missing = str(tmp_path / "nope.txt")
+    args = ("edit", rid, "--reply", C1, "--body-file", missing, "--actor", "auto:cron")
+    assert run(capsys, *args, config=config)[0] == 13
+    assert run(capsys, *args, "--dry-run", config=config)[0] == 13
+    args = ("edit", "rp-aaaaaaaa", "--reply", C1, "--body-file", missing, "--actor", "auto:cron")
+    assert run(capsys, *args, config=config)[0] == 10
+
+
+def test_edit_by_an_automatic_actor_does_not_consume_stdin(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    rid = seed(world, seeded)
+    stdin = io.TextIOWrapper(io.BytesIO(b"from stdin"))
+    monkeypatch.setattr(sys, "stdin", stdin)
+    args = ("edit", rid, "--message-file", "-", "--actor", "auto:cron")
+    assert run(capsys, *args, config=config)[0] == 13
+    assert stdin.read() == "from stdin"
 
 
 def test_edit_a_reply_changes_its_text_the_hash_and_marks_the_record_edited(

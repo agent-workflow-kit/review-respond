@@ -184,10 +184,15 @@ def _reject_payload(
         "dry_run": dry_run, "pending_id": record.id, "state": state, "redo": redo,
         "comments_unhandled": count, "noop": noop,
     }  # fmt: skip
+    redone = state == record.state and not noop  # a rejected or expired record: only the redo
     if noop:
         text = f"{record.id} is already {record.state}: nothing to do"
     elif dry_run:
-        text = f"{record.id}: would reject" + (" and redo" if redo else "")
+        text = f"{record.id}: would " + (
+            "redo" if redone else "reject" + (" and redo" if redo else "")
+        )
+    elif redone:
+        text = f"{record.id} redone; {count} comment(s) unhandled again"
     else:
         text = f"{record.id} rejected" + (f"; {count} comment(s) unhandled again" if redo else "")
     return Outcome(payload, sanitize_line(text) + "\n")
@@ -202,8 +207,8 @@ def handle_reject(ctx: Context, args: argparse.Namespace) -> Outcome:
         cell = _cell(record, column, ctx)
         noop = isinstance(cell, Noop)
         count = 0 if noop else _redoable(store.conn, record) if redo else 0
-        return _reject_payload(record, record.state if noop else "rejected",
-                               dry_run=True, redo=redo, count=count, noop=noop)  # fmt: skip
+        shown = record.state if noop or cell.action == "redo_once" else "rejected"
+        return _reject_payload(record, shown, dry_run=True, redo=redo, count=count, noop=noop)
     lease = _acquire(ctx, store, record)
     try:
         record = _find(store, record.id)  # again, under the lease
@@ -221,7 +226,8 @@ def handle_reject(ctx: Context, args: argparse.Namespace) -> Outcome:
         lease.renew()
     finally:
         lease.release()
-    return _reject_payload(record, "rejected", dry_run=False, redo=redo, count=count, noop=False)
+    shown = record.state if cell.action == "redo_once" else "rejected"
+    return _reject_payload(record, shown, dry_run=False, redo=redo, count=count, noop=False)
 
 
 def _apply_reject(ctx: Context, lease: Lease, record: Record, action: str, redo: bool) -> int:
@@ -252,7 +258,7 @@ class EditRequest:
     message: str | None
 
 
-def _edit_request(ctx: Context, args: argparse.Namespace) -> EditRequest:
+def _check_edit_args(args: argparse.Namespace) -> None:
     if (args.reply is None) != (args.body_file is None):
         raise CliError("usage", "--reply and --body-file go together")
     if args.reply is None and args.message_file is None:
@@ -261,6 +267,10 @@ def _edit_request(ctx: Context, args: argparse.Namespace) -> EditRequest:
         raise CliError("usage", "--reply needs a comment id")
     if args.body_file == "-" and args.message_file == "-":
         raise CliError("usage", "stdin can hold only one text: --body-file - or --message-file -")
+
+
+def _edit_request(ctx: Context, args: argparse.Namespace) -> EditRequest:
+    """Read and check the texts; only after the record is found and the actor is allowed."""
     settings = ctx.settings
     if settings is None:
         raise CliError("internal", "edit ran without a config")
@@ -304,11 +314,12 @@ def _edit_payload(
 
 
 def handle_edit(ctx: Context, args: argparse.Namespace) -> Outcome:
-    req = _edit_request(ctx, args)
+    _check_edit_args(args)
     store = _store(ctx)
     record = _find(store, args.id)
     if ctx.dry_run:
         _cell(record, "edit", ctx)
+        req = _edit_request(ctx, args)
         if req.comment_id is not None:
             _reply_of(record, req.comment_id)
         if store.source is not None:
@@ -319,13 +330,13 @@ def handle_edit(ctx: Context, args: argparse.Namespace) -> Outcome:
     try:
         record = _find(store, record.id)
         try:
-            outcome = _apply_edit(ctx, store, lease, record, req)
+            outcome = _apply_edit(ctx, store, lease, record, args)
         except CliError as error:
             if error.code in ("refused", "confirmation_required"):
                 _decide(ctx.audit, "edit", record, None, _audit_failure(error))
             raise
         status = "ok" if outcome.payload["edited"] else "noop"
-        _decide(ctx.audit, "edit", record, req.comment_id, {"status": status, "exit_code": 0})
+        _decide(ctx.audit, "edit", record, args.reply, {"status": status, "exit_code": 0})
         lease.renew()
     finally:
         lease.release()
@@ -333,9 +344,10 @@ def handle_edit(ctx: Context, args: argparse.Namespace) -> Outcome:
 
 
 def _apply_edit(
-    ctx: Context, store: Store, lease: Lease, record: Record, req: EditRequest
+    ctx: Context, store: Store, lease: Lease, record: Record, args: argparse.Namespace
 ) -> Outcome:
     _cell(record, "edit", ctx)
+    req = _edit_request(ctx, args)
     state = store.source
     if state is None:
         raise CliError("internal", "no state directory to store the text in")
