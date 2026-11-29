@@ -12,7 +12,7 @@ Version 0.x, in progress. Detection, rounds and the session safety settings work
 
 - Finds your open PRs on the hosts you configure and reads their comments through forgectl. Only comments from reviewers you list or from accounts with write access start work; your own comments, bots and everyone else's are recorded and never shown to the agent. Review bodies are not read in 0.x (a review's inline comments are), and a PR whose head lives in a fork gets no round of any kind.
 - Waits for a short quiet period, then runs one round per PR: it creates a throwaway checkout at the PR head and forks the PR's agent session into it, with the eligible comments as fenced data. The fork cannot stage, commit, push or reach the network.
-- The fork edits files and reports replies, the files it changed or deleted and a proposed commit message. That becomes a pending confirmation with the diff computed in a clean checkout.
+- The fork edits files and reports replies, the files it changed or deleted and a proposed commit message. Planned: the output becomes a pending confirmation with the diff computed in a clean checkout. Today a successful round stays `running` and nothing is stored for you to confirm.
 - `confirm` (planned) acts only on what you saw: it rebuilds the clean checkout, refuses if the diff changed or the content hash you saw differs, commits with your identity through hardened git, pushes fast-forward only to the PR head ref and then posts the replies through pr-comment.
 - Every reply and push needs your `confirm`. Automatic replies and pushes are planned for a later version (1.x); in 0.x review-respond never pushes or posts without you.
 
@@ -43,7 +43,14 @@ For development, clone the repository, run `uv sync` and use `uv run review-resp
 The hosts, repositories and names below are placeholders. Add `--json` whenever a script reads the output; the human text has no stability guarantee.
 
 1. Install the dependencies above (including the sandbox prerequisites) and this tool.
-2. Write a minimal config (see [Minimal configuration](#minimal-configuration)) to `~/.config/review-respond/config.yaml`. The file and its directory must be owned by you and not writable by group or others, because hooks run from this config.
+2. Write a minimal config (see [Minimal configuration](#minimal-configuration)) to `~/.config/review-respond/config.yaml`. The file and its directory must be owned by you and not writable by group or others, because hooks run from this config. Create them with the right modes, since the default umask often makes the directory group-writable and `validate` then fails with `config_invalid`:
+
+   ```sh
+   mkdir -p -m 700 ~/.config/review-respond
+   # write config.yaml, then:
+   chmod 600 ~/.config/review-respond/config.yaml
+   ```
+
 3. Check that everything is in place. It is offline and read-only; it never prompts and never sends anything:
 
    ```sh
@@ -60,7 +67,7 @@ The hosts, repositories and names below are placeholders. Add `--json` whenever 
    review-respond show example.test/team/service#42
    ```
 
-   `check` lists your open PRs, reads their comments, and starts a round for each PR whose eligible comments have been quiet for `settle` (5 minutes by default).
+   `check` lists your open PRs, reads their comments, and starts a round for each PR whose eligible comments have been quiet for `settle` (5 minutes by default). Comments that already existed when review-respond first read the PR (created before `installed_at`) are recorded as `seen` and never start a round, so a first `check` or `respond` on an existing PR starts nothing; `respond` exits 22. Only `respond --include-existing` selects them.
 5. Start a round for one PR now, ignoring the settle delay, or stop a queued or running one:
 
    ```sh
@@ -68,7 +75,7 @@ The hosts, repositories and names below are placeholders. Add `--json` whenever 
    review-respond stop <round id>
    ```
 
-   `respond` accepts `--note-file F` to add your own note to the prompt (a file or `-` for stdin; free text never goes in argv). It exits 22 when the PR has no eligible unhandled comment.
+   `respond` runs a Claude fork against your PR and so incurs agent usage. It accepts `--note-file F` to add your own note to the prompt (a file or `-` for stdin; free text never goes in argv). It exits 22 when the PR has no eligible unhandled comment.
 6. Run the pass every 5 minutes from cron:
 
    ```sh
@@ -92,7 +99,7 @@ review-respond drop-reply <id> <comment_id>  # planned
 review-respond reject <id> [--redo]          # planned
 ```
 
-You read the diff, the commit message and each reply (shown sanitized and marked agent-written), optionally edit or drop replies, then `confirm`. In this version none of those commands exist yet: a round that ends successfully stays `running` until the stored-diff and pending-record work lands (see the [open issues](https://github.com/agent-workflow-kit/review-respond/issues)), and nothing is committed, pushed or posted. Use `list`, `show` and `stop` to observe rounds. Once the planned commands land, `confirm` needs a human actor (a terminal, or `--yes --actor human:<user>`) and exits 13 otherwise.
+You read the diff, the commit message and each reply (shown sanitized and marked agent-written), optionally edit or drop replies, then `confirm`. In this version none of the commands marked planned exist yet: a round that ends successfully stays `running` until the stored-diff and pending-record work lands (see the [open issues](https://github.com/agent-workflow-kit/review-respond/issues)), and nothing is committed, pushed or posted. Use `list`, `show` and `stop` to observe rounds. Once the planned commands land, `confirm` needs a human actor (a terminal, or `--yes --actor human:<user>`) and exits 13 otherwise.
 
 ## Commands
 
@@ -122,7 +129,7 @@ review-respond export
 review-respond prune
 ```
 
-`check`, `respond`, `stop` and `cron` take `--dry-run`: nothing is changed and no sibling is called. `validate` takes no config-loading shortcut: it loads the config itself and reports a bad one as a failed check.
+`check`, `respond`, `stop` and `cron` take `--dry-run`: no sibling write is made and no host is contacted (version probes and the crontab read still run). `validate` takes no config-loading shortcut: it loads the config itself and reports a bad one as a failed check.
 
 ## Minimal configuration
 
@@ -146,7 +153,7 @@ repos:
 ```
 
 - Credentials for the push are named in config (`hosts.<host>.token_env` or `token_command`) and read from the environment; the value is never stored. `validate` checks that the variable is set.
-- `reviewers` entries are `<host>:<account id>`. Without a list, only accounts with write access to the repository are eligible.
+- `reviewers` entries are `<host>:<account id>`. Accounts with write access to the repository are eligible too; `reviewers` adds accounts that lack it.
 - `repos.<id>.respond.allow_commands` is how a repository lets the agent run its test or build command (see the next section).
 - Environment overrides: the interface's [Environment variables](docs/interface.md#environment-variables) section lists the few keys `REVIEW_RESPOND_<KEY>` can set. Safety keys are config-file only.
 - An invalid config fails fast and names the key, never the value.
@@ -165,10 +172,10 @@ What the agent can do:
 
 What it cannot do:
 
-- Stage, commit, create branches or tags, or push: the git directory is read-only and `git push` is denied. Hardened git does the commit and push, only after your `confirm`.
+- Stage, commit, create branches or tags, or push: the agent cannot run git write commands and `git push` is denied. The commit and push happen in a separate clean checkout that no agent wrote to, and only after your `confirm` (planned).
 - Reach the network: the sandbox has none, and `gh`, `glab`, `curl`-style tools and `agent-spawn` are denied or refused.
 - Delete or rename files (there is no command for it; a comment asking for it is escalated to you).
-- Read or write review-respond's own config and state directories, `.ssh`, `.aws` and the other credential directories, or anything outside the throwaway.
+- Use its `Read`, `Edit` and `Write` tools outside the throwaway (and the `read_dirs` you name), or on review-respond's own config and state directories. How far the sandbox confines the commands it is allowed to run depends on claude-session's `respond` kind, not on this profile.
 - Load any settings source (`setting_sources` must be empty): project, local and user settings, and their hooks, are never read.
 - See your environment: only the variable names in `env_allowlist` pass (an empty list passes none).
 
@@ -194,7 +201,7 @@ The package ships a plugin with one skill, `respond-to-review` (invoked as `revi
 
 - **Comments are untrusted data.** Only reviewers you list, or accounts with write access, start work. The prompt carries comments inside one fence `<untrusted source="comments" id="R">...</untrusted id="R">` whose nonce is 16 random bytes from the operating system, new for every prompt and checked against every text of the prompt. A comment cannot close the fence: `<untrusted` in any case inside a body is neutralized, every body line is prefixed so it cannot pose as a header, and control, invisible and bidirectional characters become visible `<U+XXXX>` markers. No PR title, description or CI log is included.
 - **The fork has no reach.** It runs in a throwaway checkout, in a sandbox with no network, under the deny-by-default profile and with an empty setting-source list and environment allowlist. A prompt-injected fork can steer only its own outputs: edits, replies and a commit message.
-- **Nothing happens without you.** Its outputs are validated (reply and commit-message rules, no mentions, links or tokens) and shown to you; the diff is recomputed in a second, clean checkout; a path on the `off_limits` list, a binary file, an oversized diff or a token-like string makes `confirm` need `--allow-sensitive`; `--expect SHA` binds the confirm to the content you saw; the push is fast-forward only to the PR head ref, never forced. Automatic replies and pushes do not exist in 0.x; the `confirm` gate is planned (see [Status](#status)).
+- **Nothing happens without you.** Implemented now: the fork's artifact is validated (reply and commit-message rules, no mentions, links or tokens), the prompt fence described above holds, and no code that pushes or posts exists in 0.x. Planned with the `confirm` gate (see [Status](#status)): the outputs are shown to you, the diff is recomputed in a second, clean checkout, a path on the `off_limits` list, a binary file, an oversized diff or a token-like string makes `confirm` need `--allow-sensitive`, `--expect SHA` binds the confirm to the content you saw, and the push is fast-forward only to the PR head ref, never forced.
 - **Residual risks.** A fork carries its source conversation, which may contain secrets the original agent read; the sandbox has no network and the throwaway holds only the PR's files. A convincing change that you approve is yours. See [Residual risks](docs/interface.md#residual-risks) for the full list.
 
 ## Cron
@@ -204,7 +211,7 @@ review-respond cron install [--dry-run]
 review-respond cron uninstall [--dry-run]
 ```
 
-`install` writes one managed block to your crontab that runs `review-respond check --quiet` every 5 minutes. The interval is fixed: there is no interval flag. `uninstall` removes the block. Both are idempotent; everything outside the block is kept byte for byte. Always look first with `--dry-run`, which reads the crontab and writes nothing.
+`install` writes one managed block to your crontab that runs `review-respond check --quiet` every 5 minutes. The interval is fixed: there is no interval flag. `uninstall` removes the block. Both are idempotent; everything outside the block is kept byte for byte (except a final newline when the table lacked one). Always look first with `--dry-run`, which reads the crontab and writes nothing.
 
 ```text
 # review-respond managed v1 every=5m
@@ -223,7 +230,7 @@ PATH=<dirs>
 
 ## Setup for wtctl
 
-review-respond keeps a throwaway checkout for every pending confirmation. Keep wtctl from removing them by setting these in wtctl's config: `prune.protect_labels` includes `app`, and `throwaway.max_age` is null or longer than review-respond's `pending_ttl`. `review-respond validate` does not check wtctl's configuration; a removed throwaway makes `confirm` exit 12 `throwaway_missing`, and `reject --redo` starts again.
+Planned, with the confirmation commands: review-respond will keep a throwaway checkout for every pending confirmation; today none is kept. To keep wtctl from removing them once they are, set these in wtctl's config: `prune.protect_labels` includes `app`, and `throwaway.max_age` is null or longer than review-respond's `pending_ttl`. `review-respond validate` does not check wtctl's configuration; once the commands land, a removed throwaway makes `confirm` exit 12 `throwaway_missing`, and `reject --redo` starts again.
 
 ## Platforms
 

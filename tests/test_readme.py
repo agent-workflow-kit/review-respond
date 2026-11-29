@@ -57,7 +57,9 @@ def test_every_command_named_in_a_readme_block_exists_in_the_parser() -> None:
         for block in _code_blocks(README, lang):
             named |= _commands_in(block)
     assert named, "no commands found in the README"
-    assert named <= set(choices), named - set(choices)
+    assert named <= set(choices), (
+        f"README names commands the parser lacks: {named - set(choices)}; fix the README block"
+    )
 
 
 def test_the_commands_section_matches_the_handlers() -> None:
@@ -66,17 +68,21 @@ def test_the_commands_section_matches_the_handlers() -> None:
     implemented = _commands_in(implemented_block)
     planned = _commands_in(planned_block)
     handled = set(cli.HANDLERS) - {"_job"}
-    assert implemented == handled
-    assert planned == ALL_COMMANDS - handled
-    assert not implemented & planned
+    hint = (
+        "move the command between the Implemented and Planned blocks of the README Commands "
+        "section, drop its `# planned` markers and update the confirmation-flow block"
+    )
+    assert implemented == handled, hint
+    assert planned == ALL_COMMANDS - handled, hint
+    assert not implemented & planned, hint
 
 
 def test_every_command_of_the_interface_is_in_the_readme_command_lists() -> None:
     headings = set(re.findall(r"^### `([a-z][a-z-]*)", INTERFACE, re.M))
-    assert ALL_COMMANDS <= headings
+    assert ALL_COMMANDS <= headings, "add the command to docs/interface.md and the README lists"
     commands = _section(README, "Commands")
     listed = _commands_in("\n".join(_code_blocks(commands, "text")))
-    assert listed == ALL_COMMANDS
+    assert listed == ALL_COMMANDS, "list every command in a README Commands block"
 
 
 def test_hooks_are_marked_planned_until_a_hook_runs() -> None:
@@ -209,3 +215,98 @@ def test_no_private_names(name: str) -> None:
     text = (ROOT / name).read_text().lower()
     for word in ("jakekausler", "/home/", "/storage/"):
         assert word not in text
+
+
+def _flow_block() -> str:
+    match = re.search(r"^### The confirmation flow\n(.*?)(?=^#{2,3} )", README, re.M | re.S)
+    assert match
+    (block,) = _code_blocks(match.group(1), "text")
+    return block
+
+
+def test_the_confirmation_flow_marks_exactly_the_unhandled_commands_planned() -> None:
+    handled = set(cli.HANDLERS) - {"_job"}
+    lines = [ln for ln in _flow_block().splitlines() if ln.startswith("review-respond ")]
+    assert lines
+    unhandled = set()
+    for line in lines:
+        name = _commands_in(line).pop()
+        planned = "# planned" in line
+        assert planned == (name not in handled), (
+            f"`{line}`: `# planned` must be present iff `{name}` is not in cli.HANDLERS; "
+            "update the confirmation-flow block"
+        )
+        if name not in handled:
+            unhandled.add(name)
+    prose = "none of the commands marked planned exist yet" in README
+    assert prose == bool(unhandled), (
+        "the confirmation-flow prose 'none of the commands marked planned exist yet' must be "
+        "present exactly while a command in the block is unhandled"
+    )
+
+
+def _subparser_flags() -> dict[str, set[str]]:
+    import argparse
+
+    parser = cli.build_parser()
+    action = next(a for a in parser._actions if a.dest == "command")  # noqa: SLF001
+    assert isinstance(action, argparse._SubParsersAction)  # noqa: SLF001
+    return {
+        name: {o for a in sub._actions for o in a.option_strings}  # noqa: SLF001
+        for name, sub in action.choices.items()
+    }
+
+
+def test_flags_in_readme_command_blocks_exist_in_the_subparser() -> None:
+    flags = _subparser_flags()
+    checked = 0
+    for lang in ("sh", "text"):
+        for block in _code_blocks(README, lang):
+            for line in block.splitlines():
+                names = _commands_in(line)
+                if not names:
+                    continue
+                code = line.split("#", 1)[0]
+                for flag in re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", code):
+                    checked += 1
+                    assert flag in flags[names.copy().pop()], (
+                        f"`{line}` documents {flag}, which the parser does not define"
+                    )
+    assert checked > 10
+
+
+_HOST_OK = (
+    ".yaml",
+    ".yml",
+    ".md",
+    ".py",
+    ".json",
+    ".jsonl",
+    ".db",
+    ".toml",
+    ".sh",
+    ".txt",
+    ".d",
+    ".env",
+)
+_OTHER_OK = {
+    "agent.timeout",
+    "crontab.backup",
+    "details.kind",
+    "os.path.realpath",
+}  # dotted identifiers
+_HOSTS_ALLOWED = ("example.test", "github.com", "docs.astral.sh")
+
+
+@pytest.mark.parametrize("name", ["README.md", "docs/macos-checklist.md"])
+def test_documents_name_only_placeholder_hosts(name: str) -> None:
+    text = (ROOT / name).read_text()
+    for token in re.findall(r"\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)+\b", text):
+        if token.endswith(_HOST_OK) or token.endswith(_HOSTS_ALLOWED):
+            continue
+        assert not re.search(r"\.[a-z]{2,}$", token) or token in _OTHER_OK, (name, token)
+    for url in re.findall(r"https?://([^/\s)`]+)(/[^\s)`]*)?", text):
+        host, path = url
+        assert host in ("github.com", "docs.astral.sh"), (name, host)
+        if host == "github.com":
+            assert path.startswith("/agent-workflow-kit/"), (name, path)
