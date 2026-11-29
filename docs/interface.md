@@ -671,7 +671,7 @@ sanitize_message(m):
   record removed_line_count; show prints the cleaned message, the removed lines and the count
 ```
 
-`git.trailer` is a non-empty string (default `Assisted-by: review-respond (confirmed by <me.name>)`), so the last paragraph is always review-respond's. File modes are never copied from the round: an existing file keeps its mode and a new file is 0644 (wtctl's extraction rule).
+`git.trailer` is a non-empty string (default `Assisted-by: review-respond (confirmed by <me.name>)`), so the last paragraph is always review-respond's. File modes are never copied from the round: an existing file keeps its mode and a new file is 0644 (wtctl's extraction rule). Before the commit the clean checkout must be at `head_sha`, the staged patch must equal the stored diff byte for byte and the staged listing may hold only new `100644` files and unchanged `100644` or `100755` modes (a symlink, a submodule pointer, a type change or a mode change is `lower_failed`); after it, the commit must have the one parent `head_sha` and the stored patch. The global git config files are `$XDG_CONFIG_HOME/git/config` (else `~/.config/git/config`) then `~/.gitconfig`; a file that is not yours, is world-writable, is over 1 MiB or does not parse is ignored. The rules match on the compatibility-folded (NFKC) line, a leading `fixup!`, `squash!` or `amend!` is stripped before the dropping rules run, the 4 KiB body limit cuts at a line boundary before the last-paragraph rule runs, and a message of one paragraph is its own last paragraph (so `fix: x` is dropped, `fix(scope): x` is not). `removed_line_count` is set when the message is recorded and by `edit`; the `secret_pattern` flags count the raw stored message.
 
 ### Push
 

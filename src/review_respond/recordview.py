@@ -9,9 +9,11 @@ sanitizer. ``pending`` lists the open records from the rows only; it never opens
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from typing import Any, Final
 
 from . import pending
+from .commitmsg import CleanedMessage
 from .diffstore import count_non_ascii_added
 from .errors import CliError
 from .output import Context, Outcome, sanitize_line
@@ -129,19 +131,26 @@ def _block(label: str, body: str) -> list[str]:
     return [label, *("    " + line for line in body.split("\n"))]
 
 
-def show_record(store: Store, record_id: str) -> Outcome:
+def show_record(
+    store: Store, record_id: str, clean: Callable[[str], CleanedMessage] | None = None
+) -> Outcome:
     state = store.source
     if state is None:
         raise CliError("internal", "no state directory to read the stored files from")
     record = pending.get_record(store.conn, record_id)
     if record is None:
         raise CliError("not_found", "no pending record matches")
-    return render_record(record, pending.read_text(state, record))
+    text = pending.read_text(state, record)
+    return render_record(record, text, cleaned=None if clean is None else clean(text.message))
 
 
-def render_record(record: Record, text: RecordText) -> Outcome:
+def render_record(
+    record: Record, text: RecordText, cleaned: CleanedMessage | None = None
+) -> Outcome:
     """The ``show`` result of a record whose stored files ``text`` was just verified (``confirm``
-    prints the same text before it asks)."""
+    prints the same text before it asks). With ``cleaned`` the human text shows the message as it
+    will be committed, then the lines the procedure removed and their count (the JSON keeps the
+    stored message, sanitized, and the stored ``removed_line_count``)."""
     item = pending_object(record, text)
     diff = _text(text.diff.decode("utf-8", "surrogateescape"))
     added = count_non_ascii_added(text.diff)
@@ -170,11 +179,21 @@ def render_record(record: Record, text: RecordText) -> Outcome:
             sanitize_line(f"  {f['cause']} where={f['where']} line={f['line']}")
             for f in item["flags"]
         ]
-    lines += _block(
-        f"commit message (agent-written, untrusted; non-ASCII characters: "
-        f"{payload['non_ascii_message']}):",
-        item["commit_message"],
-    )
+    if cleaned is None:
+        lines += _block(
+            f"commit message (agent-written, untrusted; non-ASCII characters: "
+            f"{payload['non_ascii_message']}):",
+            item["commit_message"],
+        )
+    else:
+        lines += _block(
+            f"commit message as committed (agent-written, untrusted; trailer added by"
+            f" review-respond; non-ASCII characters in the stored message:"
+            f" {payload['non_ascii_message']}):",
+            _text(cleaned.text.rstrip("\n")),
+        )
+        lines.append(f"removed lines: {cleaned.removed_count}")
+        lines += [sanitize_line(f"    - {line}") for line in cleaned.removed]
     for reply, count in zip(item["replies"], per_reply, strict=True):
         lines += _block(
             sanitize_line(

@@ -305,7 +305,8 @@ def stub_rebuild(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
 def go(world: World, seeded: Harness, capsys: Any, config: Path, **kw: Any) -> Any:
     rid = arm(world, seeded, **kw)
     script_pr(world)
-    script_locate(world, make_remote(world))
+    if kw.get("diff", True):
+        script_locate(world, make_remote(world))
     script_comments(world)
     return rid, confirm(capsys, rid, config, *HUMAN)
 
@@ -348,9 +349,10 @@ def test_the_commit_gets_the_config_identity_and_the_cleaned_message(
     rid, (code, doc, _) = go(world, seeded, capsys, cfg)
     assert code == 1 and "push (#34)" in doc["error"]["message"], doc
     assert seen["identity"] == ("Cfg Name", "cfg@example.test")
-    assert seen["message"] == sanitize_message(
-        "Rename x", "Assisted-by: review-respond (confirmed by Ann)"
-    ).text
+    assert (
+        seen["message"]
+        == sanitize_message("Rename x", "Assisted-by: review-respond (confirmed by Ann)").text
+    )
     assert os.path.isabs(seen["built"].clean_root)
     assert "discard:wt-cleanaa2" not in calls  # kept for the push (#34)
 

@@ -189,3 +189,9 @@ def _one_line(trailer: str) -> str:
     if not cleaned:
         raise ValueError("the trailer is empty")
     return cleaned
+
+
+def removed_line_count(raw: str) -> int:
+    """How many lines the procedure drops from ``raw`` (independent of the trailer): the
+    record's ``removed_line_count``."""
+    return sanitize_message(raw, "x").removed_count

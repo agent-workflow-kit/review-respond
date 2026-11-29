@@ -14,6 +14,7 @@ import pytest
 
 from review_respond import recordcmd
 from review_respond.artifact import MAX_COMMIT_MESSAGE_BYTES, Artifact, Reply
+from review_respond.cli import main
 from review_respond.pending import (
     content_hash,
     get_record,
@@ -410,6 +411,23 @@ def test_edit_the_message_and_a_reply_together(
     shown = run(capsys, "show", rid, config=config)[1]
     assert shown["pending"]["commit_message"] == "fix: other\n\nbody"
     assert shown["pending"]["replies"][1]["body"] == "R2"
+
+
+def test_edit_sets_removed_line_count_and_show_prints_the_cleaned_message(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness, tmp_path: Path
+) -> None:
+    rid = seed(world, seeded)
+    assert rec(seeded, rid).removed_line_count == 0
+    msg = files(tmp_path, "m.txt", "Subject\n\nFixes #9\nSee https://x.test\n\nSigned-off-by: E")
+    code, _, _ = run(capsys, "edit", rid, "--message-file", msg, *HUMAN, config=config)
+    assert code == 0 and rec(seeded, rid).removed_line_count == 3
+    code, doc, _ = run(capsys, "show", rid, config=config)
+    assert doc["pending"]["removed_line_count"] == 3
+    capsys.readouterr()
+    main(["show", rid, "--config", str(config)])
+    out = capsys.readouterr().out
+    assert "removed lines: 3" in out and "Assisted-by: review-respond" in out
+    assert "- Fixes #9" in out and "- Signed-off-by: E" in out
 
 
 def test_edit_the_message_only_from_stdin(

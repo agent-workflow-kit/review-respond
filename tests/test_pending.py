@@ -466,7 +466,10 @@ def test_show_cuts_neither_the_message_nor_a_reply_where_markers_expand_the_text
     assert item["commit_message"].endswith("TRAILER-TAIL")
     assert item["replies"][0]["body"].endswith("REPLY-TAIL")
     out = run_human(capsys, config, record_id)
-    assert "TRAILER-TAIL" in out and "REPLY-TAIL" in out
+    # the human text shows the message as committed (the 4800-character line is over the body
+    # limit, so it is cut at the line boundary); the reply is not cut
+    assert "commit message as committed" in out and "Msg" in out
+    assert "REPLY-TAIL" in out
 
 
 def test_show_lists_the_comments_that_got_no_reply_and_the_flags(

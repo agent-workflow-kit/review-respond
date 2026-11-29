@@ -8,10 +8,10 @@ call it and never run git any other way:
   directory (this module checks that it is a regular file you own, not a symlink and not under
   ``.git``, but not where it lives). Git reopens the file by path after the check, so the caller
   must keep it in a directory no other user can write (otherwise there is a race window).
-- todo(#33): the commit (``commit -F <message file>``) and its identity call
-  :meth:`HardenedGit.run`; the message file must come from that issue's own stored-file directory
-  (the same checks, the same limit: the caller decides the location, and git reopens the file by
-  path after the check, so that directory must not be writable by any other user).
+- the commit (``commit -F <message file>``) and its identity: ``confirmcommit.commit_clean`` (#33)
+  calls :meth:`HardenedGit.run`; the message file lives in the record's own stored-file directory
+  (the same checks, the same limit: git reopens the file by path after the check, so that
+  directory must not be writable by any other user).
 - todo(#34): the push, ``remote_head`` and the default-branch read call :meth:`HardenedGit.push`
   and :meth:`HardenedGit.ls_remote`, then :func:`parse_ls_remote`, :func:`remote_ref_sha` and
   :func:`default_branch`.

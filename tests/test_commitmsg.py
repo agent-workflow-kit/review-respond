@@ -156,7 +156,9 @@ def test_a_prefixed_subject_with_a_scope_is_not_trailer_like() -> None:
 
 
 def test_the_agent_cannot_close_an_issue_or_add_a_trailer() -> None:
-    raw = "Fix it\n\nCloses #9\nFixes owner/repo#10\nResolves GH-11\n\nSigned-off-by: Evil <e@x.test>"
+    raw = (
+        "Fix it\n\nCloses #9\nFixes owner/repo#10\nResolves GH-11\n\nSigned-off-by: Evil <e@x.test>"
+    )
     got = clean(raw)
     for bad in ("#9", "#10", "GH-11", "Signed-off-by", "Evil"):
         assert bad not in got
@@ -192,7 +194,7 @@ def test_a_marker_that_hides_a_dropped_line_is_still_dropped() -> None:
 def test_the_subject_is_cut_at_72_characters() -> None:
     got = sanitize_message("x" * 200, TRAILER)
     assert got.subject == "x" * MAX_SUBJECT_CHARS
-    assert clean("y" * 72) .startswith("y" * 72 + "\n\n")
+    assert clean("y" * 72).startswith("y" * 72 + "\n\n")
     assert clean("z" * 73).startswith("z" * 72 + "\n\n")
 
 

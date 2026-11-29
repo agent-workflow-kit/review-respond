@@ -4,8 +4,9 @@
 configuration files, parsed here: no git process, no ``include`` or ``includeIf`` (never
 followed), only the ``[user]`` section's ``name`` and ``email``. The files are the user's own:
 a regular file (a symlink to one is followed) owned by the current user, not world-writable
-(group-writable is common under a private-group umask) and at most 1 MiB; anything else is ignored, as is a file that does not parse (git
-itself would refuse it, so none of its values is trusted).
+(group-writable is common under a private-group umask) and at most 1 MiB; anything else is
+ignored, as is a file that does not parse (git itself would refuse it, so none of its values is
+trusted).
 
 No text of a repository or of an agent is read here.
 """
@@ -215,7 +216,9 @@ def _usable(value: str | None) -> str | None:
     return value
 
 
-def resolve_identity(git: Any, env: Mapping[str, str], *, uid: int | None = None) -> tuple[str, str]:
+def resolve_identity(
+    git: Any, env: Mapping[str, str], *, uid: int | None = None
+) -> tuple[str, str]:
     """``(name, email)`` for the commit: ``git.user_name`` and ``git.user_email`` of the config,
     each falling back alone to the global git configuration. Neither found, or a value hardened
     git would refuse (control character, ``<``, ``>``, a leading dash), is ``identity_missing``."""

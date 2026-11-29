@@ -271,7 +271,8 @@ def review_flags(
     added = list(_added_lines(text, touched))
     found += [Flag(p, "long_line", n) for n, p, line in added if len(line) > LONG_LINE_BYTES]
     found += [Flag(p, "secret_pattern", n) for n, p, line in added if _SECRET_RE.search(line)]
-    # todo(#33): #33 owns which text (raw artifact message or cleaned) these line numbers count
+    # the message flags count the RAW message (as the artifact delivered it, before the commit
+    # procedure), as docs/interface.md says: they are computed on the text the record stores
     found += _secret_lines("commit_message", message)
     for comment_id, body in replies:
         found += _secret_lines(comment_id, body)

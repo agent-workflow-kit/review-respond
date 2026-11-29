@@ -38,13 +38,13 @@ def home_with(tmp_path: Path, text: str, *, xdg: str | None = None) -> dict[str,
 
 
 def test_the_parser_reads_user_name_and_email() -> None:
-    text = '[user]\n\tname = Ann Example\n\temail = ann@example.test\n[core]\n\tx = y\n'
+    text = "[user]\n\tname = Ann Example\n\temail = ann@example.test\n[core]\n\tx = y\n"
     assert parse_git_config(text) == {"user.name": "Ann Example", "user.email": "ann@example.test"}
 
 
 def test_sections_and_keys_are_case_insensitive_and_the_last_value_wins() -> None:
     text = "[USER]\nNAME = One\n[user]\nName = Two\n"
-    assert parse_git_config(text)["user.name"] == "Two"
+    assert parse_git_config(text) == {"user.name": "Two"}
 
 
 def test_subsections_are_not_the_user_section() -> None:
@@ -54,9 +54,9 @@ def test_subsections_are_not_the_user_section() -> None:
 
 def test_quotes_escapes_comments_and_continuations() -> None:
     text = (
-        '[user]\n'
+        "[user]\n"
         '  name = "Ann \\"A\\" Example" ; trailing comment\n'
-        '  email = a@\\\nexample.test # more\n'
+        "  email = a@\\\nexample.test # more\n"
     )
     assert parse_git_config(text) == {
         "user.name": 'Ann "A" Example',
@@ -65,13 +65,13 @@ def test_quotes_escapes_comments_and_continuations() -> None:
 
 
 def test_a_hash_inside_quotes_is_kept() -> None:
-    assert parse_git_config('[user]\nname = "A # B"\n')["user.name"] == "A # B"
+    assert parse_git_config('[user]\nname = "A # B"\n') == {"user.name": "A # B"}
 
 
 def test_includes_are_never_followed(tmp_path: Path) -> None:
     other = tmp_path / "other"
     other.write_text("[user]\nname = Included\n")
-    text = f"[include]\n\tpath = {other}\n[includeIf \"gitdir:/\"]\n\tpath = {other}\n"
+    text = f'[include]\n\tpath = {other}\n[includeIf "gitdir:/"]\n\tpath = {other}\n'
     assert parse_git_config(text) == {}
 
 

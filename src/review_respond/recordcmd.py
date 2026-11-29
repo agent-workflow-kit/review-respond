@@ -32,6 +32,7 @@ from .actor import is_automatic
 from .artifact import MAX_COMMIT_MESSAGE_BYTES, commit_message_problem, reply_problem
 from .audit import AuditLog, LogWriter
 from .cleanup import Cleanup
+from .commitmsg import removed_line_count
 from .errors import CliError
 from .gateway import Gateway, Wtctl
 from .handled import HandledSet
@@ -392,6 +393,8 @@ def _apply_edit(
             "content_sha256": content_hash(record.diff_sha256, message_sha, pairs),
             "edited": 1,
         }
+        if message_changes and req.message is not None:
+            changes["removed_line_count"] = removed_line_count(req.message)
         if not cas_update(conn, "records", "id", record.id, current.rev, changes,
                           where={"state": "pending"}):  # fmt: skip
             raise CliError("internal", "the pending record changed under the lease")
