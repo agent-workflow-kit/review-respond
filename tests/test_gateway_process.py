@@ -243,9 +243,17 @@ def test_max_output_still_times_out(gateway: Gateway, quick: None) -> None:
     assert result.timed_out and not result.ok and result.stdout == "hi\n"
 
 
-def test_max_output_refuses_stdin(gateway: Gateway) -> None:
-    with pytest.raises(GatewayError):
-        gateway.run(["cat"], stdin="x", max_output=10)
+def test_max_output_passes_stdin_without_blocking(gateway: Gateway) -> None:
+    big = "x" * 300_000  # far more than a pipe holds: it is written while the output is read
+    result = gateway.run(["wc", "-c"], stdin=big, max_output=4096)
+    assert result.ok and result.stdout.strip() == "300000"
+
+
+def test_max_output_does_not_stall_on_a_program_that_ignores_stdin(
+    gateway: Gateway, quick: None
+) -> None:
+    result = gateway.run(["true"], stdin="x" * 300_000, timeout=5, max_output=4096)
+    assert result.ok and not result.timed_out
 
 
 def test_deeply_nested_json_output_does_not_raise(gateway: Gateway, tmp_path: Path) -> None:

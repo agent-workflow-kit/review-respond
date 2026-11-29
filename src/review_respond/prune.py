@@ -30,7 +30,11 @@ Every file removal goes through ``StateDir`` (relative to the held directory des
 refuses anything but plain files of this user); every row removal is one lease-checked
 transaction whose ``DELETE`` repeats the selection conditions.
 
-Seams: TODO(#35) delivered outbox rows (the table arrives with the hooks).
+Delivered outbox rows older than the cutoff go with ``prs`` rows and the other bookkeeping (step 5),
+except the newest row of each object and reason while the object exists (a stored record, PR or
+round): that row is the marker of a ``once`` cause (a ``confirm_incomplete`` of a stored record, an
+``ineligible_comment`` of a stored PR; removing one would let the cause fire again) and it keeps the
+episode numbers of the later events monotonic. An event not yet delivered is never removed.
 """
 
 from __future__ import annotations
@@ -185,6 +189,7 @@ class _Prune:
             self._forks()
             self._prs()
             self._access_cache()
+            self._outbox()
             self._leases()
         self._orphan_files()
         return self.report
@@ -584,6 +589,25 @@ class _Prune:
             tx.execute(
                 "DELETE FROM access_cache WHERE fetched_at > ? OR ? - fetched_at >= ?",
                 (self.now, self.now, ttl.total_seconds()),
+            )
+
+    def _outbox(self) -> None:
+        assert self.lease is not None
+        self.lease.renew()
+        with self.lease.transaction() as tx:
+            tx.execute(
+                "DELETE FROM outbox WHERE delivered_at IS NOT NULL AND delivered_at < ?"
+                # the newest row of an object and reason stays while the object does: it keeps the
+                # episode numbers of the next events monotonic (outbox.queue_attention) and is the
+                # marker of a ``once`` cause (confirm_incomplete, ineligible_comment)
+                " AND NOT (reason IS NOT NULL"
+                "          AND NOT EXISTS (SELECT 1 FROM outbox n"
+                "                          WHERE n.object_id = outbox.object_id"
+                "                          AND n.reason = outbox.reason AND n.seq > outbox.seq)"
+                "          AND (EXISTS (SELECT 1 FROM records k WHERE k.id = outbox.object_id)"
+                "               OR EXISTS (SELECT 1 FROM prs p WHERE p.pr = outbox.object_id)"
+                "               OR EXISTS (SELECT 1 FROM rounds r WHERE r.id = outbox.object_id)))",
+                (self.cutoff,),
             )
 
     def _leases(self) -> None:

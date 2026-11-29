@@ -19,8 +19,9 @@ PR's lease; nothing here writes a round row.
 ``show`` runs it for one round. ``confirm`` has nothing to finalize: a record exists only for a
 round that is already ``pending``, so no ``running`` round is in its way (``confirm.py``).
 
-Seams: TODO(#37): the ``post-attention`` ``failed`` / ``job_lost`` / ``escalated`` events of the
-ending transitions (``extra=``); the cleanup of throwaways and forks of an ended round is
+Seams: the ``post-attention`` ``failed`` / ``job_lost`` / ``escalated`` events are queued by the
+default end step of the ending transitions (``outbox.end_step``); the cleanup of throwaways
+and forks of an ended round is
 ``cleanup.py`` (#26), which ``check`` runs after the finalizer (``show`` leaves it to the next
 ``check``). ``Job.check_done`` builds the stored diff (#28) and records it: a done round with a
 valid artifact becomes ``pending`` in one transaction, so a later pass never runs the stage again.
@@ -194,7 +195,7 @@ class Finalizer:
             lease.release()
         if not moved.changed:
             return Reconciled("waiting", moved.row)
-        # TODO(#37): post-attention ``job_lost`` (``extra=``) for a new block
+        # post-attention ``job_lost`` was queued with the block (``outbox.end_step``)
         self._step(row.id, "canceled" if moved.row.state == "canceled" else "failed", level="warn")
         self._round_ended(moved.row)
         return Reconciled("ended", moved.row)

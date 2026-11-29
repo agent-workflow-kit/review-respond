@@ -1,0 +1,24 @@
+{
+  "actor_class": "human",
+  "additions": 0,
+  "deletions": 0,
+  "diff_sha256": null,
+  "files_changed": 0,
+  "head_sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "hook": "pre-push",
+  "labels": [
+    "pr=git.example.test/org/repo#7",
+    "repo=git.example.test/org/repo",
+    "round=rd-abcdefgh",
+    "pending=rp-abcdefgh"
+  ],
+  "object_id": "rp-abcdefgh",
+  "object_type": "pending",
+  "pending_id": "rp-abcdefgh",
+  "pr": "git.example.test/org/repo#7",
+  "reads_third_party": true,
+  "repo": "git.example.test/org/repo",
+  "sensitive": false,
+  "tainted": true,
+  "tool": "review-respond"
+}

@@ -831,6 +831,9 @@ PRODUCED_HERE = {
     "version_skew",
     "tool_missing",
     "tool_too_old",
+    # test_hooks_commands.py
+    "vetoed",
+    "escalated",
     # test_check.py
     "not_found",
     "all_hosts_failed",
@@ -844,13 +847,11 @@ PRODUCED_HERE = {
 }
 # error.code -> the issue whose feature produces it (tracked, per #6's acceptance criteria).
 OWNER_ISSUE = {
-    "vetoed": 37,
     "ambiguous": 29,
     "push_failed": 34,
     "reply_failed": 35,
     "outcome_unknown": 34,
     "identity_missing": 33,
-    "escalated": 37,
 }
 
 

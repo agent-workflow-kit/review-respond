@@ -68,7 +68,7 @@ This plan implements [`interface.md`](interface.md) and [`design.md`](design.md)
 **Goal**: The operational surface.
 **Success Criteria**: the five hooks with payload schemas and outbox delivery; the managed crontab block with a golden test (the harness reproduces it); `validate` probes the sandbox and dependency versions; `export`, `prune` (never touching a live round or a pending confirmation).
 **Tests**: hook veto and escalation outcomes; outbox redelivery after a crash; cron block replacement (idempotent, an end-less block refused); prune never removes a protected throwaway.
-**Status**: Not Started
+**Status**: In Progress (hooks and the outbox #37 done; cron, validate, export and prune exist)
 
 ## Stage 6: Plugin, live suite, release readiness
 

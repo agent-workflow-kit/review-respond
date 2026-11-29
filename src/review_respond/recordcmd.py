@@ -15,7 +15,7 @@ Seams owned by later issues:
 
 - ``reject`` ends the record through ``recordend.end_record`` (which settles the round and runs
   ``Cleanup.run_pr``); the redo is a second transaction, idempotent through ``redone_at``.
-- TODO(#37): ``post-confirm`` is queued by ``finish_pushed``'s transaction.
+- ``post-confirm`` is queued by ``finish_pushed``'s transaction.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Final
 
-from . import lineage
+from . import lineage, outbox
 from .actor import is_automatic
 from .artifact import MAX_COMMIT_MESSAGE_BYTES, commit_message_problem, reply_problem
 from .audit import AuditLog, LogWriter
@@ -433,8 +433,7 @@ def _open_count(conn: sqlite3.Connection, record_id: str) -> int:
 
 def finish_pushed(lease: Lease, conn: sqlite3.Connection, record: Record, rounds: Rounds) -> None:
     """Confirm order step 9 inside the caller's transaction: the record ``done``, the round
-    ``confirmed`` and, for a record without a diff, the lineage switch.
-    TODO(#37): queue ``post-confirm`` here."""
+    ``confirmed``, ``post-confirm`` queued and, for a record without a diff, the lineage switch."""
     now = lease.store.clock.now().timestamp()
     if not cas_update(conn, "records", "id", record.id, record.rev,
                       {"state": "done", "ended_at": now}, where={"state": "pushed"}):  # fmt: skip
@@ -445,6 +444,7 @@ def finish_pushed(lease: Lease, conn: sqlite3.Connection, record: Record, rounds
         if fork is not None and fork.state in ("round", "base"):
             lineage.switch_base(conn, record.round, now=now)
     rounds.settle_pending(conn, record.round, "confirmed")
+    outbox.queue_post_confirm(conn, record.id, now)
 
 
 def handle_drop_reply(ctx: Context, args: argparse.Namespace) -> Outcome:

@@ -1,0 +1,21 @@
+{
+  "dedupe_key": "rp-abcdefgh.pending_expired.0",
+  "details": {
+    "pending_id": "rp-abcdefgh"
+  },
+  "event_id": "ev-aaaaaaaaaaaaaaaa",
+  "hook": "post-attention",
+  "labels": [
+    "pr=git.example.test/org/repo#7",
+    "repo=h/org/repo",
+    "round=rd-abcdefgh",
+    "pending=rp-abcdefgh"
+  ],
+  "object_id": "rp-abcdefgh",
+  "object_type": "pending",
+  "reads_third_party": true,
+  "reason": "pending_expired",
+  "repo": "h/org/repo",
+  "tainted": true,
+  "tool": "review-respond"
+}

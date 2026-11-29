@@ -14,10 +14,10 @@ Seams owned by later issues:
 - ``recordend.py`` (#31): ``end_record`` (reject, expiry, closed PR) with the round's settle in
   one transaction, ``Cleanup.run_pr`` after it, and the ``remote_moved`` comparison.
 - ``confirm`` (#32, ``confirm.py``) writes ``clean_throwaway_id`` (``confirmdiff.py``),
-  ``moved_head`` and, for a late-landed push, ``state`` and ``commit_sha``. TODO(#34),
-  TODO(#35): ``commit_shas``, ``commit_sha`` of a push, ``push_started_at`` and the reply
-  statuses.
-- TODO(#37): ``post-pending`` is queued by ``insert_record``'s transaction.
+  ``moved_head`` and, for a late-landed push, ``state`` and ``commit_sha``. The commit step (#33)
+  writes ``commit_shas`` and ``removed_line_count``. TODO(#34), TODO(#35): ``commit_sha`` of a
+  push, ``push_started_at`` and the reply statuses.
+- ``post-pending`` is queued by ``insert_record``'s transaction (``outbox.queue_post_pending``).
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from . import outbox
 from .artifact import Artifact
 from .commitmsg import removed_line_count
 from .diffstore import Flag, StoredDiff
@@ -364,6 +365,7 @@ def insert_record(
             (record_id, position, comment_id, None if thread is None else thread[0], sha,
              dedupe_key(record_id, comment_id)),
         )  # fmt: skip
+    outbox.queue_post_pending(conn, record_id, now)
 
 
 # ---- reading the stored files --------------------------------------------------------------

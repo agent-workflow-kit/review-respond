@@ -456,6 +456,42 @@ def test_expired_and_future_access_cache_rows_go(store: Store, rig: Rig) -> None
     assert ids(store, "access_cache", "author_id") == {"fresh"}
 
 
+def test_delivered_outbox_rows_older_than_the_cutoff_go_undelivered_ones_stay(
+    store: Store, rig: Rig
+) -> None:
+    def add(key: str, reason: str, delivered: float | None, obj: str = "rp-aaaaaaaa") -> None:
+        sql(
+            store,
+            "INSERT INTO outbox (event_id, hook, object_type, object_id, reason, dedupe_key,"
+            " payload, created_at, delivered_at) VALUES (?, 'post-attention', 'pending', ?, ?, ?,"
+            " '{}', 1, ?)",
+            "ev-" + key * 16, obj, reason, key, delivered,
+        )  # fmt: skip
+
+    add("a", "pending_expired", OLD)  # delivered, old: goes
+    add("b", "pending_expired", NOW)  # delivered recently: stays
+    add("c", "pending_expired", None)  # not delivered: stays, however old
+    add("d", "confirm_incomplete", OLD)  # a once marker of a record that is gone: goes
+    rig.run(wtctl=False)
+    assert ids(store, "outbox", "dedupe_key") == {"b", "c"}
+
+
+def test_a_once_marker_stays_while_its_record_exists(store: Store, rig: Rig) -> None:
+    add_pr(store, state="open")
+    add_round(store, R1, state="pending", ended=None)
+    add_record(store, K1, R1, state="pushing", ended=None)
+    sql(
+        store,
+        "INSERT INTO outbox (event_id, hook, object_type, object_id, reason, dedupe_key, payload,"
+        " created_at, delivered_at) VALUES (?, 'post-attention', 'pending', ?,"
+        " 'confirm_incomplete',"
+        " 'k', '{}', 1, ?)",
+        "ev-" + "k" * 16, K1, OLD,
+    )  # fmt: skip
+    rig.run(wtctl=False)
+    assert ids(store, "outbox", "dedupe_key") == {"k"}  # removing it would fire the cause again
+
+
 def test_a_lease_row_of_a_dead_holder_goes_a_live_or_stalled_one_stays(
     store: Store, rig: Rig
 ) -> None:
@@ -1143,3 +1179,47 @@ def test_throwaways_that_are_never_removable_do_not_use_up_the_cap(
     out = rig.run()
     assert remove_calls(fakes) == [WT1]
     assert out["by"][("throwaway", WT1)] == ("deleted", None)
+
+
+def _attention_row(store: Store, key: str, reason: str, obj: str, delivered: float | None) -> None:
+    sql(
+        store,
+        "INSERT INTO outbox (event_id, hook, object_type, object_id, reason, dedupe_key, payload,"
+        " created_at, delivered_at) VALUES (?, 'post-attention', 'pr', ?, ?, ?, '{}', 1, ?)",
+        "ev-" + key * 16, obj, reason, key, delivered,
+    )  # fmt: skip
+
+
+def test_an_ineligible_comment_marker_stays_while_its_pr_is_stored(store: Store, rig: Rig) -> None:
+    add_pr(store, state="open")
+    _attention_row(store, "a", "ineligible_comment", PR, OLD)
+    _attention_row(store, "b", "ineligible_comment", PR_B, OLD)  # no row for this PR
+    rig.run(wtctl=False)
+    assert ids(store, "outbox", "dedupe_key") == {"a"}
+
+
+def test_prune_keeps_the_newest_row_of_each_object_and_reason_so_episodes_continue(
+    store: Store, rig: Rig
+) -> None:
+    from review_respond import outbox
+
+    add_pr(store, state="open")
+    digest = pr_digest(PR)
+    for _ in range(3):
+        with store.transaction() as conn:
+            outbox.queue_attention(
+                conn, object_type="pr", object_id=PR, reason="round_limit",
+                details={"rounds": 3}, now=OLD,
+            )  # fmt: skip
+    sql(store, "UPDATE outbox SET delivered_at = ?", OLD)
+    rig.run(wtctl=False)
+    assert ids(store, "outbox", "dedupe_key") == {f"{digest}.round_limit.2"}
+    with store.transaction() as conn:
+        outbox.queue_attention(
+            conn, object_type="pr", object_id=PR, reason="round_limit",
+            details={"rounds": 3}, now=NOW,
+        )  # fmt: skip
+    assert ids(store, "outbox", "dedupe_key") == {
+        f"{digest}.round_limit.2",
+        f"{digest}.round_limit.3",
+    }

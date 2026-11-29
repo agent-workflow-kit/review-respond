@@ -1,0 +1,27 @@
+{
+  "action": "push_and_reply",
+  "additions": 1,
+  "dedupe_key": "rp-abcdefgh.recorded",
+  "deletions": 1,
+  "event": "recorded",
+  "event_id": "ev-aaaaaaaaaaaaaaaa",
+  "expires": "1970-01-08T00:16:40.000000Z",
+  "files_changed": 1,
+  "files_deleted": 0,
+  "hook": "post-pending",
+  "labels": [
+    "pr=git.example.test/org/repo#7",
+    "repo=h/org/repo",
+    "round=rd-abcdefgh",
+    "pending=rp-abcdefgh"
+  ],
+  "object_id": "rp-abcdefgh",
+  "object_type": "pending",
+  "pending_id": "rp-abcdefgh",
+  "reads_third_party": true,
+  "reply_count": 1,
+  "repo": "h/org/repo",
+  "summary": "A pending confirmation was recorded: 1 files changed, 0 deleted, 1 replies",
+  "tainted": true,
+  "tool": "review-respond"
+}

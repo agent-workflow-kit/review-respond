@@ -52,6 +52,7 @@ pr-watch is not used (decision D-2). gatectl is not used in 0.x (decision D-12).
 | D-27 | `setting_sources` is accepted only when empty, refused at config load | claude-session refuses any setting source for the respond kind (`unsafe_setting_sources`); `project` and `local` come from the checkout, and `user` may hold hooks, so a non-empty list could only fail at round time | [Session settings](interface.md#session-settings) |
 | D-28 | Bare `Glob` and `Grep` allows stay in the bundled profile although they do nothing on Claude Code 2.1.312 and later | there is no `--tools` list to open them, so they fail closed, as in claude-session's built-in profile; reads are scoped by the `Read` rules, and the profile does not depend on a later change | [Session settings](interface.md#session-settings) |
 | D-29 | `prune` keeps the rounds of open PRs, removes a round only after its record, fork and throwaways are gone, and judges a throwaway by the database before its labels | a round row is the PR's round count and number sequence; a label is not authenticated, so a throwaway is removed only when its labels name terminal records of this database and no live round or open record recorded its id; orphan stored files wait out a one-hour grace period because a job writes files before its transaction; a record is also kept while a live throwaway names it or its round, or the list was not read completely, so a throwaway never outlives the record its labels name; accepted residual window: an `edit` that stores bytes identical to an orphan file between the sweep's `lstat` and `unlink` refreshes its mtime too late to save it, and the result fails closed (`state_unsafe` on `show` or `confirm` for the missing file, never corrupted data) | [prune](interface.md#prune---older-than-d---dry-run) |
+| D-30 | Post events are rows of an `outbox` table queued in the transaction of their cause (`outbox.py`) and delivered by step 6 of `check` (`hooks.py`); commands never deliver; every ending transition of a round queues through one default `extra` step | a cause fires once and a crash can neither lose nor repeat an event; one place cannot be forgotten by a new caller | [Hooks](interface.md#hooks) |
 
 ## Resolved open topics
 
@@ -106,7 +107,8 @@ Every verified item becomes a `live` or process regression test (Test strategy);
 | `pending.py` | the pending record, edits, expiry |
 | `confirm.py` | the confirm order, push recovery, replies |
 | `hgit.py` | the hardened-git module |
-| `hooks.py` | hook running and the outbox |
+| `hooks.py` | hook running, pre-hook outcomes and outbox delivery |
+| `outbox.py` | the outbox table's queue side and the hook payloads |
 | `audit.py` | `audit.jsonl` and `log.jsonl` |
 | `cron.py` | the managed crontab block |
 | `plugin/` | the bundled plugin (the skill; its marker string is kept equal to `job.SKILL_MARKER`) |
