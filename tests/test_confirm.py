@@ -15,8 +15,9 @@ import pytest
 
 from review_respond import actor as actor_mod
 from review_respond import confirm as confirm_mod
-from review_respond import recordcmd
+from review_respond import deps, recordcmd
 from review_respond.artifact import Artifact, Reply
+from review_respond.confirmlive import probe_checkout
 from review_respond.pending import get_record, insert_record, new_record_id, store_files
 from review_respond.store import pr_digest, pr_lease_key
 from tests.harness import builders
@@ -81,6 +82,7 @@ def arm(
     ttl: float = 86400.0,
     stored: Any = None,
     changed: tuple[str, ...] = ("src/app.py",),
+    replies: tuple[Reply, ...] = (Reply(C1, "Reply one."), Reply(C2, "Reply two.")),
 ) -> str:
     """A pending record of PR7 that is not expired, with the repo id the fakes know."""
     sql(world, "UPDATE comments SET eligible = 1, state = 'unhandled' WHERE comment_id = ?", C2)
@@ -92,7 +94,7 @@ def arm(
         )
     art = Artifact(
         skill_marker="m",
-        replies=(Reply(C1, "Reply one."), Reply(C2, "Reply two.")),
+        replies=replies,
         changed_files=changed if diff else (),
         deleted_files=(),
         commit_message="Rename x",
@@ -191,6 +193,45 @@ def test_an_automatic_actor_exits_13_and_changes_nothing(
     assert entry["result"]["status"] == "refused"
 
 
+def audit_state(world: World) -> tuple[bool, int]:
+    path = Path(world.env["XDG_STATE_HOME"]) / "review-respond" / "audit.jsonl"
+    return path.exists(), path.stat().st_size if path.exists() else 0
+
+
+def test_dry_run_of_an_automatic_actor_exits_13_and_writes_no_audit(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm(world, seeded)
+    before = audit_state(world)
+    code, doc, _ = confirm(capsys, rid, config, "--dry-run", "--actor", "auto:bot")
+    assert code == 13 and doc["error"]["code"] == "confirmation_required"
+    assert audit_state(world) == before
+
+
+def test_dry_run_of_a_done_record_exits_20_and_writes_no_audit(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm(world, seeded)
+    set_state(world, rid, "done")
+    before = audit_state(world)
+    code, doc, _ = confirm(capsys, rid, config, "--dry-run", "--actor", "human:tester")
+    assert code == 20 and doc["error"]["reason"] == "not_pending"
+    valid("error", doc)
+    assert audit_state(world) == before
+
+
+def test_a_real_refusal_still_writes_its_audit_entry(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm(world, seeded)
+    set_state(world, rid, "done")
+    code, _, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 20
+    assert [a["result"]["status"] for a in audit_lines(world) if a["action"] == "confirm"] == [
+        "refused"
+    ]
+
+
 def test_no_terminal_and_no_yes_exits_13(
     world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness,
     monkeypatch: pytest.MonkeyPatch,
@@ -198,8 +239,22 @@ def test_no_terminal_and_no_yes_exits_13(
     rid = arm(world, seeded)
     monkeypatch.setattr(actor_mod, "stdin_is_tty", lambda: False)
     monkeypatch.setattr(confirm_mod, "stdin_is_tty", lambda: False)
+
+    class Unread:
+        """stdin is never read without a terminal and without --yes."""
+
+        def readline(self, *args: Any) -> str:
+            raise AssertionError("stdin was read")
+
+        read = readlines = __next__ = readline
+
+        def __iter__(self) -> Any:
+            raise AssertionError("stdin was read")
+
+    monkeypatch.setattr(sys, "stdin", Unread())
     code, doc, _ = confirm(capsys, rid, config, "--actor", "human:tester")
     assert code == 13 and doc["error"]["code"] == "confirmation_required"
+    valid("error", doc)
     assert rec(seeded, rid).state == "pending"
 
 
@@ -211,7 +266,11 @@ def test_yes_with_an_automatic_actor_is_human_only(
     assert code == 2 and doc["error"]["code"] == "human_only"
 
 
-@pytest.mark.parametrize("answer", ["n\n", "\n", "", "YES please\n", "yy\n"])
+@pytest.mark.parametrize(
+    "answer",
+    ["n\n", "\n", "", "YES please\n", "yy\n", "Y\n", "YES\n", "Yes\n", "\xa0y\n", "y\u3000\n",
+     "y\u2028\n", "y\x85\n", "\u3000yes\n", "y" + " " * 100 + "\n", "y" + " " * 100],
+)  # fmt: skip
 def test_any_answer_but_y_or_yes_declines_and_changes_nothing(
     world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness,
     monkeypatch: pytest.MonkeyPatch, answer: str,
@@ -227,7 +286,7 @@ def test_any_answer_but_y_or_yes_declines_and_changes_nothing(
     assert fc(world, "forgectl") == []  # asked before any live read
 
 
-@pytest.mark.parametrize("answer", ["y\n", "yes\n", "  yes  \n"])
+@pytest.mark.parametrize("answer", ["y\n", "yes\n", "  yes  \n", " yes \n", "y", "\ty\r\n"])
 def test_y_or_yes_goes_on_to_the_live_reads(
     world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness,
     monkeypatch: pytest.MonkeyPatch, answer: str,
@@ -241,12 +300,40 @@ def test_y_or_yes_goes_on_to_the_live_reads(
     assert code == 1 and "needs" in doc["error"]["message"]  # the seam: steps 6 to 9 are #33-#35
 
 
+def test_an_old_git_is_tool_too_old_before_anything_is_read(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm(world, seeded)
+    fake = world.fakes.bin_dir / "git"
+    fake.write_text("#!/bin/sh\necho 'git version 2.0.0'\n")
+    fake.chmod(0o755)
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 12 and doc["error"]["code"] == "tool_too_old"
+    assert "git" in doc["error"]["message"] and fc(world, "forgectl") == []
+    assert rec(seeded, rid).state == "pending"
+
+
+def test_a_missing_git_is_tool_missing_before_anything_is_read(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    rid = arm(world, seeded)
+    which = deps.shutil.which
+    monkeypatch.setattr(
+        deps.shutil, "which", lambda name, *a, **k: None if name == "git" else which(name, *a, **k)
+    )
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 12 and doc["error"]["code"] == "tool_missing"
+    assert "git" in doc["error"]["message"] and fc(world, "forgectl") == []
+
+
 def test_expect_must_equal_content_sha256(
     world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
 ) -> None:
     rid = arm(world, seeded)
     code, doc, _ = confirm(capsys, rid, config, *HUMAN, "--expect", "0" * 64)
     assert code == 20 and doc["error"]["reason"] == "diff_changed"
+    valid("error", doc)
     assert doc["error"]["details"] == {"cause": "expect_mismatch"}
     assert rec(seeded, rid).state == "pending" and fc(world, "forgectl") == []
 
@@ -272,6 +359,8 @@ def test_an_expired_record_is_ended_and_exits_20_expired(
     rid = arm(world, seeded, ttl=-100.0)
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 20 and doc["error"]["reason"] == "expired"
+    valid("error", doc)
+    assert doc["error"]["details"]["state"] == "expired"  # not the stale "pending"
     assert rec(seeded, rid).state == "expired"
     assert sql(world, "SELECT state FROM rounds WHERE pr = ?", PR7) == [("expired",)]
     assert _no_cleanup == [PR7]  # confirm has no later cleanup step
@@ -347,6 +436,7 @@ def test_a_closed_or_merged_pr_ends_the_record_closed(
     script_pr(world, state=state_)
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 20 and doc["error"]["reason"] == "pr_closed"
+    valid("error", doc)
     assert rec(seeded, rid).state == "closed"
     assert sql(world, "SELECT state FROM rounds WHERE pr = ?", PR7) == [("closed",)]
     assert _no_cleanup == [PR7]
@@ -363,6 +453,7 @@ def test_a_fork_pr_is_ineligible(
     world.fakes.script("forgectl", "show", json=doc, match={"positionals": {"pr": PR7}})
     code, out, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 20 and out["error"]["reason"] == "ineligible"
+    valid("error", out)
     assert out["error"]["details"] == {"reason": "fork_pr"} and rec(seeded, rid).state == "pending"
 
 
@@ -392,6 +483,7 @@ def test_a_remote_without_a_head_symref_refuses(
     script_locate(world, make_remote(world, default=None))
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 20 and doc["error"]["reason"] == "ineligible"
+    valid("error", doc)
     assert doc["error"]["details"] == {"reason": "default_branch"}
     assert rec(seeded, rid).state == "pending"
 
@@ -405,6 +497,7 @@ def test_a_head_ref_equal_to_the_default_branch_refuses_case_folded(
     script_locate(world, make_remote(world))
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 20 and doc["error"]["details"] == {"reason": "default_branch"}
+    valid("error", doc)
 
 
 def test_a_failed_ls_remote_is_push_failed_with_the_record_unchanged(
@@ -440,6 +533,32 @@ def test_the_probe_checkout_is_removed(
     assert not [p for p in state.iterdir() if p.name.startswith("probe-")]
 
 
+def test_a_probe_start_sweeps_only_stale_real_probe_directories(world: World, state: Path) -> None:
+    import os
+
+    old = time.time() - 7200
+    stale = state / "probe-stale"
+    (stale / ".git").mkdir(parents=True)
+    (stale / ".git" / "HEAD").write_text("x")
+    fresh = state / "probe-fresh"
+    fresh.mkdir()
+    other = state / "keep-me"
+    other.mkdir()
+    victim = world.root / "victim"
+    victim.mkdir()
+    (victim / "f").write_text("data")
+    link = state / "probe-link"
+    link.symlink_to(victim)
+    for path in (stale, other):
+        os.utime(path, (old, old))
+    os.utime(link, (old, old), follow_symlinks=False)
+    with probe_checkout(state) as root:
+        assert Path(root).is_dir()
+    assert not stale.exists()
+    assert fresh.is_dir() and other.is_dir()  # a fresh probe and a foreign name are kept
+    assert link.is_symlink() and (victim / "f").read_text() == "data"  # never followed
+
+
 def test_a_head_ref_other_than_the_recorded_one_is_remote_moved(
     world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
 ) -> None:
@@ -448,6 +567,8 @@ def test_a_head_ref_other_than_the_recorded_one_is_remote_moved(
     script_locate(world, make_remote(world))
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 20 and doc["error"]["reason"] == "remote_moved"
+    valid("error", doc)
+    assert "cause" not in doc["error"].get("details", {})  # head_ref is not a schema cause
     assert rec(seeded, rid).state == "pending"
 
 
@@ -461,6 +582,7 @@ def test_a_moved_head_is_remote_moved_and_is_noted_once(
         script_locate(world, remote)
         code, doc, _ = confirm(capsys, rid, config, *HUMAN)
         assert code == 20 and doc["error"]["reason"] == "remote_moved"
+        valid("error", doc)
         assert rec(seeded, rid).moved_head == S1 and rec(seeded, rid).state == "pending"
     script_pr(world, head_sha=S2)
     script_locate(world, remote)
@@ -475,10 +597,12 @@ def test_a_late_push_of_ours_makes_the_record_pushed(
     sql(world, "UPDATE records SET commit_shas = ? WHERE id = ?", f'["{S1}"]', rid)
     script_pr(world, head_sha=S1)
     script_locate(world, make_remote(world))
+    script_comments(world)
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     got = rec(seeded, rid)
     assert got.state == "pushed" and got.commit_sha == S1  # then Replies: the seam (#35)
     assert code == 1
+    assert len(fc(world, "forgectl", "comments")) == 1  # read once for Replies
     assert [(e["from"], e["to"]) for e in log_lines(world) if e["event"] == "pending_state"] == [
         ("pending", "pushed")
     ]
@@ -491,11 +615,100 @@ def test_a_head_ahead_of_our_commit_is_a_late_push_by_compare(
     sql(world, "UPDATE records SET commit_shas = ? WHERE id = ?", f'["{S1}"]', rid)
     script_pr(world, head_sha=S2)
     script_locate(world, make_remote(world))
+    script_comments(world)
     world.fakes.script(
         "forgectl", "compare", json={"pr": PR7, "from_sha": S1, "to_sha": S2, "status": "ahead"},
     )  # fmt: skip
     confirm(capsys, rid, config, *HUMAN)
     assert rec(seeded, rid).state == "pushed" and rec(seeded, rid).commit_sha == S1
+
+
+def test_a_head_identical_to_our_commit_by_compare_is_a_late_push(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm(world, seeded)
+    sql(world, "UPDATE records SET commit_shas = ? WHERE id = ?", f'["{S1}"]', rid)
+    script_pr(world, head_sha=S2)
+    script_locate(world, make_remote(world))
+    script_comments(world)
+    world.fakes.script(
+        "forgectl", "compare",
+        json={"pr": PR7, "from_sha": S1, "to_sha": S2, "status": "identical", "diff": ""},
+    )  # fmt: skip
+    confirm(capsys, rid, config, *HUMAN)
+    assert rec(seeded, rid).state == "pushed" and rec(seeded, rid).commit_sha == S1
+
+
+def test_a_late_push_switches_the_lineage_to_the_rounds_fork(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm(world, seeded)
+    prev = "ag-prevaaa2"
+    sql(
+        world,
+        "INSERT INTO forks (agent_id, pr, round, source, state, created_at, updated_at)"
+        " VALUES (?, ?, 'rd-prevxxxx', NULL, 'base', 0, 0)",
+        prev, PR7,
+    )  # fmt: skip
+    sql(world, "UPDATE prs SET base_agent = ? WHERE pr = ?", prev, PR7)
+    sql(world, "UPDATE records SET commit_shas = ? WHERE id = ?", f'["{S1}"]', rid)
+    script_pr(world, head_sha=S1)
+    script_locate(world, make_remote(world))
+    script_comments(world)
+    confirm(capsys, rid, config, *HUMAN)
+    assert sql(world, "SELECT base_agent FROM prs WHERE pr = ?", PR7) == [(AGENT,)]
+    assert dict(sql(world, "SELECT agent_id, state FROM forks")) == {
+        AGENT: "base",
+        prev: "teardown_pending",
+    }
+
+
+def test_a_failed_comments_read_on_a_late_push_loses_nothing_and_changes_nothing(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm(world, seeded)
+    sql(world, "UPDATE records SET commit_shas = ? WHERE id = ?", f'["{S1}"]', rid)
+    script_pr(world, head_sha=S1)
+    script_locate(world, make_remote(world))
+    world.fakes.script(
+        "forgectl", "comments", json={"error": {"code": "network_error", "message": "x"}},
+        exit=12, match={"positionals": {"pr": PR7}},
+    )  # fmt: skip
+    before = sql(world, "SELECT * FROM records")
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 12 and doc["error"]["code"] == "lower_failed"
+    assert sql(world, "SELECT * FROM records") == before  # still pending: the next run lands it
+
+
+def test_compare_unavailable_is_lower_failed_and_the_record_is_unchanged(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm(world, seeded)
+    sql(world, "UPDATE records SET commit_shas = ? WHERE id = ?", f'["{S1}"]', rid)
+    script_pr(world, head_sha=S2)
+    script_locate(world, make_remote(world))
+    world.fakes.script(
+        "forgectl", "compare",
+        json={"pr": PR7, "from_sha": S1, "to_sha": S2, "status": "unavailable", "diff": None},
+    )  # fmt: skip
+    before = sql(world, "SELECT * FROM records")
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 12 and doc["error"]["code"] == "lower_failed"
+    assert sql(world, "SELECT * FROM records") == before
+
+
+def test_a_show_answer_for_another_pr_is_lower_failed_and_the_record_is_unchanged(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm(world, seeded)
+    world.fakes.script(
+        "forgectl", "show", json=builders.forgectl_show(pr=PR7.replace("#7", "#8"), head_sha=HEAD),
+        match={"positionals": {"pr": PR7}},
+    )  # fmt: skip
+    before = sql(world, "SELECT * FROM records")
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 12 and doc["error"]["code"] == "lower_failed"
+    assert sql(world, "SELECT * FROM records") == before
 
 
 def test_a_head_diverged_from_our_commit_is_remote_moved(

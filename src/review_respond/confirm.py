@@ -86,9 +86,10 @@ def _refusal(record: Record, reason: str) -> CliError:
 
 
 def _audit_refusal(ctx: Context, record: Record, error: CliError) -> None:
-    """One human-decision record for a refusal or a decline (like ``reject``)."""
+    """One human-decision record for a refusal or a decline (like ``reject``). ``--dry-run``
+    writes neither audit nor log."""
     audit: AuditLog | None = ctx.audit
-    if audit is None or error.code not in ("refused", "confirmation_required"):
+    if ctx.dry_run or audit is None or error.code not in ("refused", "confirmation_required"):
         return
     result: dict[str, object] = {"status": "refused", "exit_code": error.exit_code}
     if error.reason is not None:
@@ -190,7 +191,8 @@ def _gate(ctx: Context, record: Record) -> str:
 def _run(ctx: Context, args: argparse.Namespace, store: Store, record: Record) -> Outcome:
     action = _gate(ctx, record)
     gateway = _gateway(ctx)
-    deps.require(gateway, "forgectl", "wtctl", "agent-spawn")
+    # TODO(#35): pr-comment joins this list when the Replies loop calls it
+    deps.require(gateway, "forgectl", "wtctl", "agent-spawn", "git")
     if ctx.dry_run:
         return _dry_run(ctx, args, store, gateway, record, action)
     lease = store.acquire(
@@ -232,7 +234,9 @@ def _ask(shown: str) -> bool:
         line = sys.stdin.readline(MAX_ANSWER_BYTES)
     except (OSError, ValueError, AttributeError):
         return False
-    return line.strip() in ("y", "yes")
+    if len(line) >= MAX_ANSWER_BYTES and not line.endswith("\n"):
+        return False  # a longer line is never an answer, whatever its first characters are
+    return line.strip(" \t\r\n") in ("y", "yes")
 
 
 def _locked(
@@ -250,8 +254,8 @@ def _locked(
             # TODO(#34): resume_pushing (a record in pushing); TODO(#35): resume at Replies
             raise CliError("internal", f"confirm of a {record.state} record needs {NEXT_ISSUES}")
         if _expired(record, _now(store)):
-            end_record(lease, record.id, "expired", log=ctx.log, cleanup=cleaner)
-            raise _refusal_expired(record)
+            ended = end_record(lease, record.id, "expired", log=ctx.log, cleanup=cleaner)
+            raise _refusal_expired(ended.record)
         _check_expect(args, record)
         text = read_text(state, record)  # a stored file that differs is state_unsafe
         if not ctx.yes:
@@ -296,7 +300,6 @@ class Live:
     facts: PrFacts
     landed: str | None
     comments: CommentRead | None
-    default: str | None
 
 
 def _live_reads(
@@ -315,7 +318,6 @@ def _live_reads(
             "refused", "the PR's head is in a fork", reason="ineligible",
             details={"reason": "fork_pr"},
         )  # fmt: skip
-    default: str | None = None
     landed_sha: str | None = None
     if record.diff_sha256 is not None:
         url = fetch_url(gateway, record.repo)
@@ -325,9 +327,8 @@ def _live_reads(
             raise refusal
         if facts.head_ref != record.head_ref:
             raise CliError(
-                "refused", "the PR's head ref is not the recorded one", reason="remote_moved",
-                details={"cause": "head_ref"},
-            )  # fmt: skip
+                "refused", "the PR's head ref is not the recorded one", reason="remote_moved"
+            )
         if facts.head_sha != record.head_sha:
             landed_sha = landed(gateway, record, facts.head_sha) if record.commit_shas else None
             if landed_sha is None:
@@ -337,12 +338,14 @@ def _live_reads(
                     "refused", "the PR head moved since the round", reason="remote_moved",
                     details={"head_sha": facts.head_sha},
                 )  # fmt: skip
-            if not dry_run and lease is not None:
-                _record_landed(ctx, lease, record, landed_sha)
     comments: CommentRead | None = None
-    if landed_sha is None and open_replies(record).any:
-        comments = read_pr_comments(gateway, record.pr)  # for Replies (#35)
-    return Live(facts, landed_sha, comments, default)
+    if open_replies(record).any:
+        # for Replies (#35); read before the landed transition commits, so that a failed read
+        # (lower_failed) leaves the record as it was and the next run lands it again
+        comments = read_pr_comments(gateway, record.pr)
+    if landed_sha is not None and not dry_run and lease is not None:
+        _record_landed(ctx, lease, record, landed_sha)
+    return Live(facts, landed_sha, comments)
 
 
 def _record_landed(ctx: Context, lease: Lease, record: Record, sha: str) -> None:

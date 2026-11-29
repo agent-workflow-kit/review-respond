@@ -186,14 +186,14 @@ def _sensitive(stored: StoredDiff, record: Record, allow: bool) -> CliError | No
     """``sensitive_paths`` unless the flags are empty or a human allowed them. Flags the human
     could not have seen (not in the record's own list, e.g. the off-limits list changed since)
     are never allowed by the flag."""
-    now = [(f.where, f.cause) for f in stored.flags]
-    seen = {(f.where, f.cause) for f in record.flags}
+    now = [(f.where, f.cause, f.line) for f in stored.flags]
+    seen = {(f.where, f.cause, f.line) for f in record.flags}
     unseen = [x for x in now if x not in seen]
     if not now and not record.flags:
         return None
     if allow and not unseen:
         return None
-    causes = sorted({c for _, c in [*now, *((f.where, f.cause) for f in record.flags)]})
+    causes = sorted({f.cause for f in [*stored.flags, *record.flags]})
     return CliError(
         "refused",
         "the change touches sensitive content: review it and pass --allow-sensitive"
@@ -242,18 +242,25 @@ def rebuild(
     stage = DiffStage(
         wtctl=gateway.wtctl, git_gateway=gateway, state=state, lease=lease,
         off_limits=settings.off_limits, diff_bytes=settings.limits.diff_bytes,
-        config_dir=config_dir, now=lambda: now, keep_clean=True,
-        record_clean_with=_recorder(lease, record, now),
+        config_dir=config_dir, now=lambda: now, keep_clean=True, strict=True,
+        pending_id=record.id, record_clean_with=_recorder(lease, record, now),
     )  # fmt: skip
-    outcome = stage.run(
-        round_id=record.round, repo=record.repo, head_sha=record.head_sha, round_throwaway=wt,
-        round_root=root, artifact=artifact,
-        replies=[(a.comment_id, a.body) for a in artifact.replies],
-    )  # fmt: skip
+    try:
+        outcome = stage.run(
+            round_id=record.round, repo=record.repo, head_sha=record.head_sha, round_throwaway=wt,
+            round_root=root, artifact=artifact,
+            replies=[(a.comment_id, a.body) for a in artifact.replies],
+        )  # fmt: skip
+    except CliError as exc:  # state_unsafe, version_skew, lease_lost: the stage let it through
+        if exc.code != "lease_lost":
+            _settle_leak(cleaner, lease, record)
+        raise
     _settle_leak(cleaner, lease, record)
     if outcome.failure is not None:
         if outcome.failure == "artifact_invalid" and outcome.detail == "path_state":
             raise _changed("path_state")
+        if outcome.failure == "empty_result":
+            raise _changed("recomputed")  # the record has a diff: an empty one is a changed one
         raise CliError(
             "lower_failed",
             "the clean checkout or the diff could not be built",

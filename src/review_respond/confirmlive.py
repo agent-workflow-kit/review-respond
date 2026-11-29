@@ -8,36 +8,62 @@ the PR's lease; nothing here writes.
 ``ls-remote`` needs a checkout to run in (the hardened-git module takes none other), and step 2
 comes before the clean checkout exists, so ``probe_checkout`` makes an empty repository skeleton in
 a fresh private directory under the state directory (no git process, no agent ever writes there)
-and removes it afterwards. The network allowlist of the module still reads that skeleton's config.
+and removes it afterwards (a probe directory a crash left behind is swept at the start of the next
+probe once it is an hour old). The network allowlist of the module still reads that skeleton's
+config.
 
 Seams: TODO(#34): per-host credentials (``hosts.<host>.token_env`` and ``token_command``) as the
 one URL-scoped header of the module; until then an ``https`` remote is read without credentials
-and an ``ssh`` one with ``SSH_AUTH_SOCK``. ``landed`` and ``remote_exists`` are the Push section's
-functions; #34 reuses them.
+and an ``ssh`` one with ``SSH_AUTH_SOCK``. ``landed`` is the Push section's function; #34 reuses
+it.
 """
 
 from __future__ import annotations
 
 import os
 import shutil
+import stat
 import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Final
 
 from . import hgit
-from .detect import CommentRead, PrFacts, read_pr_comments, read_pr_facts
 from .errors import CliError
 from .gateway import Gateway, GatewayError, Result
 from .hgit import HardenedGit, HardenedGitError
 from .pending import Record
 
 PROBE_PREFIX: Final = "probe-"
+STALE_PROBE_SECONDS: Final = 3600.0
 LANDED_STATUSES: Final = ("ahead", "identical")
 
 
 # ---- the checkout ls-remote runs in ---------------------------------------------------------
+
+
+def sweep_stale_probes(base: str) -> None:
+    """Remove the ``probe-*`` directories of ``base`` that a crash left behind: real directories
+    (never a symlink or file) owned by this user and older than an hour, each by its exact name
+    with a no-follow ``rmtree``. Best effort: an entry that cannot be removed stays."""
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return
+    cutoff = time.time() - STALE_PROBE_SECONDS
+    for name in names:
+        if not name.startswith(PROBE_PREFIX):
+            continue
+        path = os.path.join(base, name)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mtime >= cutoff:
+            continue
+        shutil.rmtree(path, ignore_errors=True)  # never follows a link inside or at the top
 
 
 @contextmanager
@@ -46,6 +72,7 @@ def probe_checkout(state_dir: str | os.PathLike[str]) -> Iterator[str]:
     new 0700 directory of the state directory, removed on exit. Made with plain file calls: no
     git process runs before the module has looked at the checkout."""
     base = os.fspath(state_dir)
+    sweep_stale_probes(base)
     root = tempfile.mkdtemp(prefix=PROBE_PREFIX, dir=base)  # 0700, ours
     try:
         git_dir = os.path.join(root, ".git")
@@ -178,11 +205,3 @@ OPEN_REPLY_STATUSES: Final = ("pending", "failed", "unknown")
 
 def open_replies(record: Record) -> OpenReplies:
     return OpenReplies(sum(1 for r in record.replies if r.status in OPEN_REPLY_STATUSES))
-
-
-def read_state(gateway: Gateway, pr: str) -> PrFacts:
-    return read_pr_facts(gateway, pr)
-
-
-def read_comments(gateway: Gateway, pr: str) -> CommentRead:
-    return read_pr_comments(gateway, pr)

@@ -32,7 +32,7 @@ from typing import Any, Final
 
 from . import labels
 from .artifact import Artifact, check_path_state
-from .errors import CliError
+from .errors import FATAL_CODES, CliError
 from .gateway import Gateway, GatewayError, Result, Wtctl
 from .hgit import HardenedGit, HardenedGitError
 from .prompt import sanitize
@@ -457,6 +457,8 @@ class DiffStage:
         now: Callable[[], float] = time.time,
         record_clean_with: Callable[[str], None] | None = None,
         keep_clean: bool = False,
+        strict: bool = False,
+        pending_id: str | None = None,
     ) -> None:
         self.wtctl = wtctl
         self.git_gateway = git_gateway
@@ -472,6 +474,12 @@ class DiffStage:
         # and removes it with the stage.
         self._record_with = record_clean_with
         self.keep_clean = keep_clean
+        # ``confirm`` (strict): a lost lease, an unsafe state or a version skew is not a failed
+        # diff, it propagates; and nothing is removed once the lease is lost. ``pending_id`` is
+        # the ``pending=`` label of the clean checkout (the record exists at confirm time).
+        self.strict = strict
+        self.pending_id = pending_id
+        self._lost = False
         self._made: list[str] = []
 
     # -- the entry point ---------------------------------------------------------------------
@@ -489,6 +497,7 @@ class DiffStage:
     ) -> DiffOutcome:
         self._discard_leftovers(round_id)
         self._made = []
+        self._lost = False
         try:
             kept: tuple[str, str] | None = None
             if not artifact.changed_files and not artifact.deleted_files:
@@ -512,14 +521,23 @@ class DiffStage:
             return DiffOutcome(
                 failure=exc.failure, detail=exc.detail, message=sanitize(str(exc), max_chars=200)
             )
-        except (GatewayError, HardenedGitError, DiffParseError, OSError, CliError) as exc:
+        except CliError as exc:
+            if self.strict and exc.code in FATAL_CODES:
+                self._lost = exc.code == "lease_lost"
+                raise
+            return DiffOutcome(
+                failure="diff_failed",
+                message=sanitize(f"{type(exc).__name__}: {exc}", max_chars=200),
+            )
+        except (GatewayError, HardenedGitError, DiffParseError, OSError) as exc:
             return DiffOutcome(
                 failure="diff_failed",
                 message=sanitize(f"{type(exc).__name__}: {exc}", max_chars=200),
             )
         finally:
-            for wt in self._made:
-                self._remove(round_id, wt)
+            if not self._lost:  # without the lease nothing is written or removed from here
+                for wt in self._made:
+                    self._remove(round_id, wt)
 
     # -- steps -------------------------------------------------------------------------------
 
@@ -550,7 +568,9 @@ class DiffStage:
             self.warn("clean_remove_failed")
 
     def _create_clean(self, round_id: str, repo: str, head_sha: str) -> tuple[str, str]:
-        want = labels.throwaway_labels(role="clean", round_id=round_id).labels
+        want = labels.throwaway_labels(
+            role="clean", round_id=round_id, pending_id=self.pending_id
+        ).labels
         try:
             result = self.wtctl.create_throwaway(
                 repo=repo, ref=head_sha, labels=want, source="remote", actor=ACTOR
@@ -573,6 +593,9 @@ class DiffStage:
             else:
                 record_clean(self.lease, round_id, wt, self.now())
         except (CliError, ValueError, sqlite3.Error) as exc:
+            if self.strict and isinstance(exc, CliError) and exc.code in FATAL_CODES:
+                self._lost = exc.code == "lease_lost"
+                raise
             if isinstance(exc, ForeignCleanError):
                 self._made.remove(wt)  # recorded for something else: never removed from here
             raise _Fail(

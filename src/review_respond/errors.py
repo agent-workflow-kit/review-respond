@@ -169,3 +169,7 @@ def error_envelope(error: CliError) -> dict[str, Any]:
 
 def usage_error(message: str) -> CliError:
     return CliError("usage", message)
+
+
+# Errors that end a command wherever they happen: never folded into a step's own failure.
+FATAL_CODES: Final = ("lease_lost", "state_unsafe", "version_skew")

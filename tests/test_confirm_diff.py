@@ -41,6 +41,7 @@ class ShowWtctl(LocalWtctl):
     round_path: str = ""
     show_exit: int = 0
     show_labels: list[str] | None = None
+    show_over: dict[str, Any] | None = None  # fields of the round throwaway's answer replaced
 
     def show(self, selector: str, *, timeout: Any = None) -> Result:
         self.calls.append(("show", {"selector": selector}))
@@ -50,6 +51,8 @@ class ShowWtctl(LocalWtctl):
             doc = wt_record(ROUND_TW, self.round_id, path=self.round_path)
             if self.show_labels is not None:
                 doc["labels"] = self.show_labels
+            if self.show_over is not None:
+                return _result(doc | self.show_over)  # deliberately off-schema answers
         elif selector in self.clean_paths:
             doc = wt_record(
                 selector, self.round_id, role="clean", path=str(self.clean_paths[selector])
@@ -121,6 +124,7 @@ def make_rig(
     content: str = "x = 2\n",
     path: str = "src/app.py",
     record_off_limits: tuple[str, ...] = DEFAULT_OFF_LIMITS,
+    replies: tuple[Reply, ...] = (Reply(C1, "Reply one."), Reply(C2, "Reply two.")),
 ) -> Rig:
     root = world.root / "tw" / "round1"
     (root / Path(path).parent).mkdir(parents=True)
@@ -133,7 +137,7 @@ def make_rig(
     lease = seeded.lease
     art = Artifact(
         skill_marker="m",
-        replies=(Reply(C1, "Reply one."), Reply(C2, "Reply two.")),
+        replies=replies,
         changed_files=(path,),
         deleted_files=(),
         commit_message=MSG,
@@ -156,7 +160,7 @@ def make_rig(
     assert out.ok and out.stored is not None, out
     wt.calls.clear()
     wt.removed_ids.clear()
-    rid = arm(world, seeded, stored=out.stored, diff=True, changed=(path,))
+    rid = arm(world, seeded, stored=out.stored, diff=True, changed=(path,), replies=replies)
     # arm's artifact lists "src/app.py"; a test with another path edits nothing else
     record = get_record(seeded.store.conn, rid)
     assert record is not None
@@ -202,8 +206,11 @@ def test_the_clean_checkout_is_recorded_on_the_record_and_in_a_cleanup_row_and_k
     (create,) = [c for n, c in rig.wtctl.calls if n == "create"]
     assert create["source"] == "remote" and create["ref"] == HEAD
     assert sorted(create["labels"]) == sorted(
-        [("app", "review-respond"), ("role", "clean"), ("round", rig.rec().round)]
-    )
+        [
+            ("app", "review-respond"), ("role", "clean"), ("round", rig.rec().round),
+            ("pending", rig.rid),
+        ]
+    )  # fmt: skip
     (extract,) = [c for n, c in rig.wtctl.calls if n == "extract"]
     assert extract["selector"] == ROUND_TW
     assert built.stored.sha256 == rig.rec().diff_sha256
@@ -230,6 +237,29 @@ def test_a_leak_that_cannot_be_removed_stops_the_confirm(rig: Rig) -> None:
 
 def test_a_missing_round_throwaway_is_throwaway_missing(rig: Rig) -> None:
     rig.wtctl.show_exit = 10
+    err = refusal(rig)
+    assert err.code == "throwaway_missing"
+    assert rig.rec().state == "pending" and rig.rec().clean_throwaway_id is None
+    assert not [1 for n, _ in rig.wtctl.calls if n == "create"]
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"state": "removed", "removed_at": "2026-01-01T00:00:00Z"},
+        {"state": "gone"},
+        {"state": "forgotten"},
+        {"object_type": "worktree"},
+        {"id": "wt-otherrr2"},
+        {"path": "/nonexistent/round-root"},
+        {"path": "relative/path"},
+        {"path": None},
+    ],
+)
+def test_a_round_throwaway_answer_that_does_not_fit_is_throwaway_missing(
+    rig: Rig, over: dict[str, Any]
+) -> None:
+    rig.wtctl.show_over = over
     err = refusal(rig)
     assert err.code == "throwaway_missing"
     assert rig.rec().state == "pending" and rig.rec().clean_throwaway_id is None
@@ -271,6 +301,52 @@ def test_a_clean_checkout_that_cannot_be_created_is_lower_failed_and_nothing_sta
     err = refusal(rig)
     assert err.code == "lower_failed" and rig.rec().clean_throwaway_id is None
     assert rig.rec().state == "pending"
+
+
+def test_a_lost_lease_is_lease_lost_and_the_checkout_is_not_removed_without_it(rig: Rig) -> None:
+    held: list[Lease] = []
+    make = rig.lease
+
+    def lease() -> Lease:
+        held.append(make())
+        return held[-1]
+
+    rig.lease = lease  # type: ignore[method-assign]
+    create = rig.wtctl.create_throwaway
+
+    def create_then_lose(**kw: Any) -> Result:
+        out = create(**kw)
+        held[0].release()  # the lease is gone before the checkout is recorded
+        return out
+
+    rig.wtctl.create_throwaway = create_then_lose  # type: ignore[method-assign]
+    err = refusal(rig)
+    assert err.code == "lease_lost"
+    assert not [1 for n, _ in rig.wtctl.calls if n == "remove"]  # no wtctl remove without a lease
+
+
+def test_a_tampered_stored_list_file_is_state_unsafe_not_diff_failed(rig: Rig, state: Path) -> None:
+    import hashlib
+
+    digest = hashlib.sha256(b"src/app.py\0").hexdigest()
+    folder = state / "files" / rig.rec().round
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (folder / digest).write_bytes(b"tampered")
+    (folder / digest).chmod(0o600)
+    err = refusal(rig)
+    assert err.code == "state_unsafe"
+    assert rig.rec().clean_throwaway_id is None and not rig.wtctl.clean_paths  # removed again
+
+
+def test_an_empty_recomputed_diff_of_a_record_with_a_diff_is_diff_changed(
+    world: World, gateway: Gateway, seeded: Harness
+) -> None:
+    rig = make_rig(world, gateway, seeded, replies=())
+    (rig.root / "src" / "app.py").write_text("x = 1\n")  # the remote's own content: no change
+    err = refusal(rig)
+    assert err.code == "refused" and err.reason == "diff_changed"
+    assert err.details == {"cause": "recomputed"}
+    assert rig.rec().clean_throwaway_id is None and not rig.wtctl.clean_paths
 
 
 # ---- step 5 -----------------------------------------------------------------------------------
