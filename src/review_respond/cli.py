@@ -23,6 +23,7 @@ from .errors import CliError, error_envelope
 from .exportcmd import handle as handle_export
 from .job import handle as handle_job
 from .output import PROG, Context, Outcome, emit, sanitize_line, warn
+from .prune import handle as handle_prune
 from .recordcmd import handle_drop_reply, handle_edit, handle_reject
 from .recordview import handle_pending
 from .respond import handle as handle_respond
@@ -49,6 +50,7 @@ HANDLERS: dict[str, Handler] = {
     "export": handle_export,
     "list": handle_list,
     "pending": handle_pending,
+    "prune": handle_prune,
     "reject": handle_reject,
     "respond": handle_respond,
     "show": handle_show,

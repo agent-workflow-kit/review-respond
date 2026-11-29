@@ -70,8 +70,15 @@ class _Reader:
             if when is None:
                 self.skipped += 1
                 continue
-            yield when, json.dumps(
-                record, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False
+            yield (
+                when,
+                json.dumps(
+                    record,
+                    ensure_ascii=True,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ),
             )
 
     @staticmethod
@@ -83,9 +90,7 @@ class _Reader:
         return record if isinstance(record, dict) else None  # pyright: ignore[reportUnknownVariableType]
 
 
-def export_lines(
-    audit: JsonlFile, log: JsonlFile, since: datetime | None
-) -> tuple[list[str], int]:
+def export_lines(audit: JsonlFile, log: JsonlFile, since: datetime | None) -> tuple[list[str], int]:
     """The exported records as lines, and how many damaged lines were skipped."""
     readers = (_Reader(audit), _Reader(log))
     merged = heapq.merge(
