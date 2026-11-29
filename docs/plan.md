@@ -47,7 +47,7 @@ This plan implements [`interface.md`](interface.md) and [`design.md`](design.md)
 **Goal**: A due PR gets a round: throwaway, prompt, forked session, validated artifact, recorded outcome.
 **Success Criteria**: the round state table and the exit-code mapping of the run outcomes hold; a queued round whose job never ran is reconciled; fork lineage (base agent only changes on a confirmed round); cleanup of throwaways and forks; with and without jobsctl; `stop`; the prompt fence, the sanitizer and prompt limits; strict artifact validation (marker, ids, paths, sizes, `report.implicit`).
 **Tests**: process tests with fake agent-spawn and wtctl for every outcome code; a killed `_job`; label forgery and unrecorded agent ids; a prompt with a fence breakout; each artifact failure; the `live` fork round (spike regression).
-**Status**: In Progress (session settings #21, artifact validation #22, the `_job` command #23, job placement, the queued reconcile and the finalizer #24 done up to a validated artifact; `respond`, `stop` and the closed-PR stop #25 done; the stored diff, the pending record and cleanup follow)
+**Status**: In Progress (session settings #21, artifact validation #22, the `_job` command #23, job placement, the queued reconcile and the finalizer #24 done up to a validated artifact; `respond`, `stop` and the closed-PR stop #25 done; cleanup of throwaways and forks #26 done; the stored diff and the pending record follow)
 
 ## Stage 3: Pending confirmations and stored diff
 
@@ -59,7 +59,7 @@ This plan implements [`interface.md`](interface.md) and [`design.md`](design.md)
 ## Stage 4: Hardened git and confirm
 
 **Goal**: `confirm` commits and pushes exactly what was reviewed, then posts replies.
-**Success Criteria**: the hardened-git module with the two documented corrections; the confirm order with its intent states and re-entry from every state; push guards (head repo, default branch, exact ref match); `remote_moved` detection; the commit message reduction; replies with per-comment dedupe keys and each skip rule; thread resolution when enabled.
+**Success Criteria**: the hardened-git module with the five documented corrections; the confirm order with its intent states and re-entry from every state; push guards (head repo, default branch, exact ref match); `remote_moved` detection; the commit message reduction; replies with per-comment dedupe keys and each skip rule; thread resolution when enabled.
 **Tests**: every vector of the recipe against real git (`live`); a kill between each pair of steps; two racing confirms; a head that moves; a deleted comment and a resolved thread; a push that lands after a timeout; the three rejection texts.
 **Status**: Not Started
 

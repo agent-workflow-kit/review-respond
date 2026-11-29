@@ -18,8 +18,9 @@ agent ours. The original agent has no row, so it is never stopped, torn down or 
 
 Seams owned by later issues:
 
-- TODO(#26): the cleanup rule marks a terminal round's fork and a closed PR's base fork
-  ``teardown_pending`` (``mark_teardown_pending`` is its primitive; it refuses the base).
+- ``cleanup.py`` (#26) marks a terminal round's fork (``mark_teardown_pending``, which refuses the
+  base) and a closed PR's base fork (``mark_base_teardown_pending``, which also clears the PR's
+  base pointer) ``teardown_pending``.
 - TODO(#32): ``confirm`` calls ``switch_base`` in the transaction that records ``pushed`` or
   ``done``.
 - TODO(#37): ``post-attention`` ``teardown_refused`` fires when ``teardown_pass`` reports
@@ -214,6 +215,24 @@ def mark_teardown_pending(conn: sqlite3.Connection, agent_id: str, *, now: float
         return False
     _set_state(conn, fork, "teardown_pending", now)
     return True
+
+
+def mark_base_teardown_pending(conn: sqlite3.Connection, pr: str, *, now: float) -> str | None:
+    """A closed or merged PR's base fork, when it is ours (a ``forks`` row in state ``base``): mark
+    it ``teardown_pending`` and clear ``prs.base_agent``, in the caller's transaction (the pass
+    never tears down the pointed-to base). Returns its id, or None for a PR whose base is the
+    original agent (no row: never marked), no base, or a fork of another PR. The caller decides
+    that the PR is closed and has nothing live; this primitive does not check."""
+    row = conn.execute("SELECT rev, base_agent FROM prs WHERE pr = ?", (pr,)).fetchone()
+    if row is None or row[1] is None:
+        return None
+    fork = get_fork(conn, row[1]) if is_agent_id(row[1]) else None
+    if fork is None or fork.pr != pr or fork.state != "base":
+        return None
+    _set_state(conn, fork, "teardown_pending", now)
+    if not cas_update(conn, "prs", "pr", pr, row[0], {"base_agent": None, "agent_busy": 0}):
+        raise CliError("internal", f"PR {pr} changed under the write lock")
+    return fork.agent_id
 
 
 # ---- teardown ------------------------------------------------------------------------------

@@ -813,6 +813,7 @@ def test_dry_run_on_a_schema_7_database_reads_it_unmigrated(
         PR7,
     )  # fmt: skip
     for statement in (
+        "DROP TABLE throwaway_cleanups",
         "DROP TABLE forks",
         "ALTER TABLE prs DROP COLUMN agent_busy",
         "ALTER TABLE rounds DROP COLUMN skill",

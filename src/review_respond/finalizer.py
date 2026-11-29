@@ -20,9 +20,10 @@ PR's lease; nothing here writes a round row.
 the record is confirmed).
 
 Seams: TODO(#37): the ``post-attention`` ``failed`` / ``job_lost`` / ``escalated`` events of the
-ending transitions (``extra=``); TODO(#26): the cleanup of throwaways and forks of an ended round;
-TODO(#28), TODO(#29): ``Job.check_done`` leaves a round with a valid artifact ``running`` until the
-stored diff and the pending record exist.
+ending transitions (``extra=``); the cleanup of throwaways and forks of an ended round is
+``cleanup.py`` (#26), which ``check`` runs after the finalizer (``show`` leaves it to the next
+``check``); TODO(#28), TODO(#29): ``Job.check_done`` leaves a round with a valid artifact
+``running`` until the stored diff and the pending record exist.
 """
 
 from __future__ import annotations

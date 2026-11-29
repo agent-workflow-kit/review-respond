@@ -512,3 +512,16 @@ def test_the_fakes_error_envelopes_match_the_pinned_error_schema(
     schemas.validate(f"{tool}/cli/error.json", internal.json)
     assert internal.json["error"]["code"] == "internal"
     assert {v["kind"] for v in fakes.take_violations()} == {"usage", "unscripted"}
+
+
+def test_assert_clean_fails_for_a_fallback_hit_outside_the_expected_commands(
+    gateway: Gateway, fakes: Fakes
+) -> None:
+    fakes.script("jobsctl", "show", json={"a": 1}, schema=False, times=None, fallback=True)
+    fakes.expected_fallbacks = frozenset({("wtctl", "show")})
+    assert gateway.jobsctl.show(JB).json == {"a": 1}
+    assert [c.command for c in fakes.fallback_hits()] == ["show"]
+    with pytest.raises(AssertionError, match="unexpected call"):
+        fakes.assert_clean()
+    fakes.expected_fallbacks = frozenset({("jobsctl", "show")})
+    fakes.assert_clean()

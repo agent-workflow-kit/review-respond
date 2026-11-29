@@ -16,7 +16,8 @@ Rules while active:
   of a ``-c`` string is checked for those names, so ``shell=True`` and ``env forgectl`` do not slip
   through;
 - ``git`` may only run with a private HOME, no global or system configuration, XDG_CONFIG_HOME
-  unset or private, and none of GIT_DIR, GIT_WORK_TREE, GIT_EXEC_PATH, GIT_SSH*, GIT_ASKPASS;
+  unset or private, and none of GIT_DIR, GIT_WORK_TREE, GIT_EXEC_PATH, GIT_SSH* (except
+  GIT_SSH_VARIANT), GIT_ASKPASS;
 - ``os.system`` never runs and ``ctypes`` cannot load libraries or call functions;
 - sockets connect, bind, send and resolve only unix paths and the loopback interface.
 
@@ -289,7 +290,10 @@ def _check_git_env(state: GuardState, env: dict[str, str]) -> None:
     xdg = env.get("XDG_CONFIG_HOME")
     if xdg is not None and not Path(xdg).resolve().is_relative_to(root):
         raise _violate(state, "git needs XDG_CONFIG_HOME unset or inside the private directory")
-    forbidden = [k for k in env if k in GIT_FORBIDDEN or k.startswith("GIT_SSH")]
+    # GIT_SSH_VARIANT only names the ssh dialect; the hardened-git recipe sets it (hgit.py).
+    forbidden = [
+        k for k in env if k in GIT_FORBIDDEN or (k.startswith("GIT_SSH") and k != "GIT_SSH_VARIANT")
+    ]
     if forbidden:
         raise _violate(state, f"git must not run with {sorted(forbidden)}")
 

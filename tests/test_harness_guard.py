@@ -253,10 +253,19 @@ def test_git_refuses_state_that_redirects_it(world: World) -> None:
         {"GIT_EXEC_PATH": "/elsewhere"},
         {"GIT_SSH_COMMAND": "evil"},
         {"GIT_SSH": "evil"},
+        {"GIT_SSH_VARIANTX": "ssh"},
         {"GIT_ASKPASS": "evil"},
     ):
         with pytest.raises(GuardViolation):
             subprocess.run(["git", "--version"], env={**good, **extra}, check=False)
+    # GIT_SSH_VARIANT only names the ssh dialect (the hardened-git module sets it)
+    allowed = subprocess.run(
+        ["git", "--version"],
+        env={**good, "GIT_SSH_VARIANT": "ssh"},
+        capture_output=True,
+        check=False,
+    )
+    assert allowed.returncode == 0
     unset = {k: v for k, v in good.items() if k != "XDG_CONFIG_HOME"}
     assert subprocess.run(["git", "--version"], env=unset, capture_output=True).returncode == 0
 

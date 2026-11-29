@@ -303,6 +303,30 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "ALTER TABLE rounds ADD COLUMN mode TEXT CHECK (mode IS NULL OR mode IN ('headless',"
         " 'interactive'))",
     ),
+    (
+        # The cleanup of throwaways (#26): one row per recorded throwaway the cleanup has looked
+        # at. `pending`: removal not done yet (`failed_passes` counts the passes that did not
+        # remove it, `warned_at` is when `throwaway_stuck` was logged); `removed`: wtctl no longer
+        # holds it; `skipped`: the wtctl record is not this round's throwaway, never touched.
+        # `removed` and `skipped` are final. Deleting a round deletes its rows.
+        """CREATE TABLE throwaway_cleanups (
+            throwaway_id TEXT PRIMARY KEY CHECK (length(throwaway_id) BETWEEN 1 AND 128),
+            round TEXT NOT NULL REFERENCES rounds (id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK (role IN ('round', 'clean')),
+            state TEXT NOT NULL CHECK (state IN ('pending', 'removed', 'skipped')),
+            failed_passes INTEGER NOT NULL DEFAULT 0 CHECK (failed_passes >= 0),
+            warned_at REAL,
+            rev INTEGER NOT NULL DEFAULT 0,
+            updated_at REAL NOT NULL
+        ) WITHOUT ROWID""",
+        "CREATE INDEX throwaway_cleanups_by_round ON throwaway_cleanups (round)",
+        """CREATE TRIGGER throwaway_cleanups_final BEFORE UPDATE ON throwaway_cleanups
+        WHEN OLD.state != 'pending' AND NEW.state != OLD.state
+        BEGIN SELECT RAISE(ABORT, 'a finished throwaway cleanup never changes'); END""",
+        """CREATE TRIGGER throwaway_cleanups_origin BEFORE UPDATE ON throwaway_cleanups
+        WHEN NEW.throwaway_id != OLD.throwaway_id OR NEW.round != OLD.round OR NEW.role != OLD.role
+        BEGIN SELECT RAISE(ABORT, 'a throwaway cleanup keeps its id, round and role'); END""",
+    ),
 )
 SCHEMA_VERSION: int = len(MIGRATIONS)
 
@@ -680,6 +704,23 @@ class StateDir:
             return False
         finally:
             os.close(dfd)
+
+    def list_private_files(self, subdir: str, *, limit: int = 1000) -> list[str]:
+        """The plain names directly under ``<state>/<subdir>`` (at most ``limit``, sorted); an
+        empty list when the directory is missing. Names only: nothing is opened or followed."""
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", subdir):
+            raise ValueError("not a plain file name")
+        try:
+            dfd = _open_dir(self.path / subdir, euid=self.euid, create=False, dir_fd=self.fd)
+        except CliError:
+            return []
+        try:
+            names = sorted(
+                n for n in os.listdir(dfd) if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", n)
+            )
+        finally:
+            os.close(dfd)
+        return names[:limit]
 
     def get_file(self, owner: str, digest: str) -> bytes:
         """The bytes of a stored file; ``state_unsafe`` when missing, unsafe or its hash differs.

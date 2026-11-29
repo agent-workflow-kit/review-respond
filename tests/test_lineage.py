@@ -321,6 +321,34 @@ def test_marking_for_teardown_refuses_the_base_and_the_unrecorded(env: Env) -> N
     assert states(env) == {FORK1: "base", FORK2: "teardown_pending"}
 
 
+def test_marking_a_base_for_teardown_refuses_a_fork_that_is_not_the_base(env: Env) -> None:
+    round_with_fork(env, FORK1, "failed")  # a fork in state round
+    with env.store.transaction() as conn:
+        conn.execute("UPDATE prs SET base_agent = ?", (FORK1,))
+    assert env.lease is not None
+    with env.lease.transaction() as conn:
+        assert lineage.mark_base_teardown_pending(conn, env.pr, now=NOW) is None
+    assert states(env) == {FORK1: "round"} and base_of(env) == FORK1
+
+
+def test_marking_a_base_for_teardown_refuses_a_fork_of_another_pr(env: Env) -> None:
+    switch(env, round_with_fork(env, FORK1, "pending"))
+    other = "git.example.test/org/other#8"
+    with env.store.transaction() as conn:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(prs)")]
+        row = conn.execute("SELECT * FROM prs").fetchone()
+        values = {c: row[i] for i, c in enumerate(cols)}
+        values.update(pr=other, digest="other-digest", number=8, base_agent=FORK1)
+        conn.execute(
+            f"INSERT INTO prs ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+            tuple(values.values()),
+        )
+    assert env.lease is not None
+    with env.lease.transaction() as conn:
+        assert lineage.mark_base_teardown_pending(conn, other, now=NOW) is None
+    assert states(env) == {FORK1: "base"}
+
+
 # ---- the teardown pass -------------------------------------------------------------------------
 
 
