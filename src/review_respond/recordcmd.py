@@ -326,11 +326,18 @@ def handle_edit(ctx: Context, args: argparse.Namespace) -> Outcome:
             read_text(store.source, record)
         return _edit_payload(record, req, edited=False, message_replaced=False,
                              text=f"{record.id}: would edit")  # fmt: skip
+    try:
+        _cell(record, "edit", ctx)  # the human gate comes before any text is read
+    except CliError as error:
+        if error.code in ("refused", "confirmation_required"):
+            _decide(ctx.audit, "edit", record, None, _audit_failure(error))
+        raise
+    req = _edit_request(ctx, args)  # read and check the text without holding the lease
     lease = _acquire(ctx, store, record)
     try:
         record = _find(store, record.id)
         try:
-            outcome = _apply_edit(ctx, store, lease, record, args)
+            outcome = _apply_edit(ctx, store, lease, record, req)
         except CliError as error:
             if error.code in ("refused", "confirmation_required"):
                 _decide(ctx.audit, "edit", record, None, _audit_failure(error))
@@ -344,10 +351,9 @@ def handle_edit(ctx: Context, args: argparse.Namespace) -> Outcome:
 
 
 def _apply_edit(
-    ctx: Context, store: Store, lease: Lease, record: Record, args: argparse.Namespace
+    ctx: Context, store: Store, lease: Lease, record: Record, req: EditRequest
 ) -> Outcome:
     _cell(record, "edit", ctx)
-    req = _edit_request(ctx, args)
     state = store.source
     if state is None:
         raise CliError("internal", "no state directory to store the text in")

@@ -449,6 +449,59 @@ def test_edit_refuses_a_message_that_fails_the_artifacts_checks(
     assert rec(seeded, rid) == before
 
 
+@pytest.mark.parametrize("text", [b"\xff\xfe not utf-8", b"x" * 70000, b"bad \x01 control"])
+def test_edit_text_usage_error_is_exit_2_even_when_the_pr_lease_is_held(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness,
+    tmp_path: Path, text: bytes,
+) -> None:  # fmt: skip
+    from review_respond.store import pr_digest, pr_lease_key
+
+    rid = seed(world, seeded)
+    held = seeded.store.try_acquire(pr_lease_key(pr_digest(PR7)), heartbeat=None)
+    assert held is not None
+    try:
+        body = files(tmp_path, "b.txt", text)
+        code, doc, _ = run(
+            capsys, "edit", rid, "--reply", C1, "--body-file", body, *HUMAN, config=config
+        )
+    finally:
+        held.release()
+    assert code == 2 and doc["error"]["code"] == "usage"
+
+
+def test_edit_text_usage_error_never_takes_the_lease(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    rid = seed(world, seeded)
+    taken: list[int] = []
+    real = recordcmd._acquire
+    monkeypatch.setattr(recordcmd, "_acquire", lambda *a, **k: taken.append(1) or real(*a, **k))
+    body = files(tmp_path, "b.txt", b"\xff bad")
+    assert run(capsys, "edit", rid, "--reply", C1, "--body-file", body, *HUMAN,
+               config=config)[0] == 2  # fmt: skip
+    assert taken == []
+
+
+def test_edit_reads_the_text_before_the_pr_lease_is_taken(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    rid = seed(world, seeded)
+    events: list[str] = []
+    real_read, real_acquire = recordcmd.read_text_arg, recordcmd._acquire
+    monkeypatch.setattr(
+        recordcmd, "read_text_arg", lambda *a, **k: events.append("read") or real_read(*a, **k)
+    )
+    monkeypatch.setattr(
+        recordcmd, "_acquire", lambda *a, **k: events.append("acquire") or real_acquire(*a, **k)
+    )
+    msg = files(tmp_path, "m.txt", "new message")
+    code, doc, _ = run(capsys, "edit", rid, "--message-file", msg, *HUMAN, config=config)
+    assert code == 0 and doc["edited"] is True
+    assert events == ["read", "acquire"]
+
+
 def test_edit_argument_combinations(
     world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness, tmp_path: Path
 ) -> None:
