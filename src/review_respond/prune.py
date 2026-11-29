@@ -67,6 +67,7 @@ GRACE_SECONDS: Final = 3600.0  # an orphan newer than this may belong to a write
 THROWAWAY_MIN_AGE: Final = 86400.0  # only throwaways older than a day
 MAX_ITEMS: Final = 500  # rows per category and pass (the rest waits for the next one)
 MAX_LISTED: Final = 500  # wtctl records looked at per pass
+_PERMANENT_SKIPS: Final = frozenset({"unknown_throwaway", "live_round", "open_record"})
 MAX_UNKNOWN_WARNED: Final = 20
 MAX_DIRS: Final = 1000  # stored directories looked at per pass
 BUDGET: Final = 120.0  # seconds of wtctl calls per pass
@@ -241,17 +242,26 @@ class _Prune:
         self._started = _monotonic()
         warned = 0
         stop = False
-        for wt, rec in candidates[:MAX_LISTED]:
+        judged = 0
+        for wt, rec in candidates:
             if not labels.has_label(rec.get("labels"), "app", labels.APP):
                 continue
             if rec.get("object_type") != "throwaway":
                 continue
             verdict = self._judge(wt, rec)
-            if verdict is not None:
+            if verdict in _PERMANENT_SKIPS:
+                # never removable: it does not use up the cap, or a backlog of them would starve
+                # the removable ones behind it
                 self.report.add("throwaway", wt, "skipped", verdict)
                 if verdict == "unknown_throwaway" and warned < MAX_UNKNOWN_WARNED:
                     warned += 1
                     self._warn("unknown_throwaway", wt)
+                continue
+            if judged >= MAX_LISTED:
+                break
+            judged += 1
+            if verdict is not None:
+                self.report.add("throwaway", wt, "skipped", verdict)
                 continue
             if self.dry:
                 self.removed_wt.add(wt)

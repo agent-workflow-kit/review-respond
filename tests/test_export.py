@@ -294,3 +294,27 @@ def test_a_closed_reader_ends_the_plain_output_quietly(
     code = main(["export"])
     _, err = capsys.readouterr()
     assert code == 0 and silenced and err == ""
+
+
+def test_a_closed_reader_still_leaves_the_complete_result_file(
+    state: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    put(state / "log.jsonl", LOG_1, LOG_2)
+
+    class Closed:
+        def write(self, _text: str) -> int:
+            raise BrokenPipeError
+
+        def flush(self) -> None:
+            raise BrokenPipeError
+
+    monkeypatch.setattr(output, "_silence_stdout", lambda: None)
+    monkeypatch.setattr(sys, "stdout", Closed())
+    target = tmp_path / "result.json"
+    code = main(["export", "--result-file", str(target)])
+    capsys.readouterr()
+    assert code == 0
+    assert [r["marker"] for r in json.loads(target.read_text())] == ["log-1", "log-2"]

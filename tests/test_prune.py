@@ -1125,3 +1125,21 @@ def test_a_run_logs_its_warnings(store: Store, gateway: Gateway, fakes: Fakes) -
 def test_prune_releases_the_pass_lease(store: Store, rig: Rig) -> None:
     rig.run(wtctl=False)
     assert store.read_lease(pass_lease_key()) is None
+
+
+def test_throwaways_that_are_never_removable_do_not_use_up_the_cap(
+    store: Store, rig: Rig, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(prune_mod, "MAX_LISTED", 3)
+    seed_terminal_round(store)
+    strangers: list[dict[str, Any]] = []
+    for i in range(3):  # older than the removable one, and never removable
+        rec = record(wt_name(i), None, created=iso_ago(100 + i))
+        rec["labels"] = ["app=review-respond"]
+        strangers.append(rec)
+    removable = record(WT1, R1, role="clean", created=iso_ago(30))
+    script_list(fakes, removable, *strangers)
+    script_remove(fakes, WT1, R1)
+    out = rig.run()
+    assert remove_calls(fakes) == [WT1]
+    assert out["by"][("throwaway", WT1)] == ("deleted", None)

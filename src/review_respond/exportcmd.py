@@ -133,11 +133,11 @@ def handle(ctx: Context, args: argparse.Namespace) -> Outcome:
                     if show:
                         yield text + "\n"
 
+            stream = lines()
             if show:
-                code, closed = stream_stdout(lines())
-            else:
-                for _ in lines():
-                    pass
+                code, closed = stream_stdout(stream)
+            for _ in stream:  # what stdout did not take is still read into a kept document
+                pass
         finally:
             log.close()
     finally:
