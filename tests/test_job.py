@@ -1536,7 +1536,7 @@ def test_a_throwaway_root_of_exactly_the_selection_size_is_usable(scene: Scene) 
     scene.root = root_of(scene, 1024)
     happy(scene)
     assert scene.job() == 0
-    assert scene.round()["state"] == "running"
+    assert scene.round()["state"] == "pending"
     assert scene.round()["agent_id"] == FORK
 
 
@@ -1858,8 +1858,8 @@ def test_a_seen_comment_is_delivered_only_to_an_include_existing_round(
     if include:
         happy(sc)
         assert sc.job() == 0
-        assert sc.round()["state"] == "running"
-        assert sc.comment_states()[C1] == "delivered"
+        assert sc.round()["state"] == "pending"
+        assert sc.comment_states()[C1] == "handled"
     else:
         script_reads(sc)
         assert sc.job() == 0

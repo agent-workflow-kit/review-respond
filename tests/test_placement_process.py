@@ -456,7 +456,7 @@ def test_a_second_round_forks_the_first_fork_with_no_extra_flags(
     pid2 = jobs.start()
     eventually(lambda: gone(pid2), what="the second job to end")
     jobs.reap()
-    assert (sc2.round()["state"], sc2.round()["agent_id"]) == ("running", FORK2)
+    assert (sc2.round()["state"], sc2.round()["agent_id"]) == ("pending", FORK2)
     (resume,) = [c for c in sc2.fakes.calls("agent-spawn", "resume")][-1:]
     assert resume.positionals == {"agent_id": FORK} and "--fork" in resume.argv
     flags = set(resume.flags)

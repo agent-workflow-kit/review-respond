@@ -131,8 +131,8 @@ def test_job_is_hidden_from_top_level_help(capsys: pytest.CaptureFixture[str]) -
 
 # validate is implemented (tests/test_validate.py), check, list and show in tests/test_check.py,
 # the hidden _job in tests/test_job.py, respond and stop in tests/test_respond.py and test_stop.py,
-# cron in tests/test_cron.py
-IMPLEMENTED = {"validate", "check", "list", "show", "_job", "respond", "stop", "cron"}
+# cron in tests/test_cron.py, pending in tests/test_pending.py
+IMPLEMENTED = {"validate", "check", "list", "show", "pending", "_job", "respond", "stop", "cron"}
 
 
 @pytest.mark.parametrize("command", [c for c in [*COMMANDS, "_job"] if c not in IMPLEMENTED])
@@ -372,7 +372,7 @@ def test_explicit_auto_actor_on_tty_is_still_automatic(
 # ---- human_only: each of the four flags --------------------------------------------------
 
 HUMAN_ONLY_CASES = [
-    ("yes", ["pending", "--yes"]),
+    ("yes", ["reject", "rp-aaaaaaaa", "--yes"]),
     ("force", ["respond", "host/o/r#1", "--force"]),
     ("allow-sensitive", ["confirm", "rp-aaaaaaaa", "--allow-sensitive"]),
     ("allow-sensitive", ["approve", "rp-aaaaaaaa", "--allow-sensitive"]),
@@ -759,7 +759,7 @@ def test_subprocess_version_and_no_tty_actor(tmp_path: Path) -> None:
 
 def test_subprocess_result_file_and_unimplemented(tmp_path: Path) -> None:
     result = tmp_path / "r.json"
-    proc = run_subprocess(tmp_path, "pending", "--json", "--result-file", str(result))
+    proc = run_subprocess(tmp_path, "reject", "rp-aaaaaaaa", "--json", "--result-file", str(result))
     assert proc.returncode == 1
     assert result.read_text() == proc.stdout
 

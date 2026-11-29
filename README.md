@@ -99,7 +99,7 @@ review-respond drop-reply <id> <comment_id>  # planned
 review-respond reject <id> [--redo]          # planned
 ```
 
-You read the diff, the commit message and each reply (shown sanitized and marked agent-written), optionally edit or drop replies, then `confirm`. In this version a round that ends successfully becomes a pending record you can list (`pending`) and read (`show`); the commands marked planned do not exist yet (see the [open issues](https://github.com/agent-workflow-kit/review-respond/issues)), so nothing is committed, pushed or posted. Use `list`, `show`, `pending` and `stop` to observe rounds. Once the planned commands land, `confirm` needs a human actor (a terminal, or `--yes --actor human:<user>`) and exits 13 otherwise.
+You read the diff, the commit message and each reply (shown sanitized and marked agent-written), optionally edit or drop replies, then `confirm`. In this version a round that ends successfully becomes a pending record you can list (`pending`) and read (`show`); none of the commands marked planned exist yet (see the [open issues](https://github.com/agent-workflow-kit/review-respond/issues)), so nothing is committed, pushed or posted. Use `list`, `show`, `pending` and `stop` to observe rounds. Once the planned commands land, `confirm` needs a human actor (a terminal, or `--yes --actor human:<user>`) and exits 13 otherwise.
 
 ## Commands
 

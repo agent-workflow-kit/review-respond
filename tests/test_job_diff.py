@@ -197,3 +197,69 @@ def test_a_job_killed_while_extract_runs_leaves_a_recorded_clean_checkout_for_th
     finally:
         store.close()
     assert CLEAN in report.removed
+
+
+# ---- the record ----------------------------------------------------------------------------
+
+
+def test_the_record_keeps_the_stored_diff_and_the_files_under_its_own_directory(
+    scene: Scene,
+) -> None:
+    prepare(scene, good_artifact(), label=True)
+    assert scene.job() == 0
+    ((rid, diff_sha, message_sha, state),) = scene.sql(
+        "SELECT id, diff_sha256, message_sha256, state FROM records"
+    )
+    assert state == "pending" and diff_sha is not None
+    files = sorted(p.name for p in (scene.state / "files" / rid).iterdir())
+    assert (
+        sorted(
+            [
+                diff_sha,
+                message_sha,
+                *[r[0] for r in scene.sql("SELECT body_sha256 FROM record_replies")],
+            ]
+        )
+        == files
+    )
+
+
+def test_a_replies_only_round_records_no_diff(scene: Scene) -> None:
+    prepare(scene, good_artifact(), label=True, extracted={"src/app.py": "x = 0\n"})
+    assert scene.job() == 0
+    assert scene.sql("SELECT diff_sha256, changed_files, deleted_files FROM records") == [
+        (None, "[]", "[]")
+    ]
+
+
+def test_a_label_that_cannot_be_added_does_not_undo_the_record(scene: Scene) -> None:
+    prepare(scene, good_artifact())
+    scene.fakes.script(
+        "wtctl", "label add", exit=12, schema=False,
+        json={"error": {"code": "lower_failed", "message": "no"}},
+    )  # fmt: skip
+    assert scene.job() == 0
+    assert scene.round()["state"] == "pending"
+    assert scene.sql("SELECT count(*) FROM records") == [(1,)]
+
+
+def test_a_record_that_cannot_be_written_leaves_no_files_and_the_round_not_pending(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    from review_respond import job as job_mod
+
+    def boom(*args: Any, **kw: Any) -> None:
+        raise sqlite3.IntegrityError("simulated")
+
+    from tests.test_job import STOP_DOC
+
+    monkeypatch.setattr(job_mod, "insert_record", boom)
+    prepare(scene, good_artifact())
+    scene.fakes.script("agent-spawn", "stop", json=STOP_DOC, schema=False)
+    assert scene.job() != 0
+    assert scene.round()["state"] != "pending"
+    assert scene.sql("SELECT count(*) FROM records") == [(0,)]
+    files = scene.state / "files"
+    assert not [p for p in files.iterdir() if p.name.startswith("rp-")] if files.exists() else True

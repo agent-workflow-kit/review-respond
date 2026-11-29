@@ -930,7 +930,7 @@ def test_the_job_of_a_respond_round_uses_its_skill_mode_and_note(
     (resume,) = sc.calls("agent-spawn", "resume")
     assert resume.flags["--skill"] == "my-skill:v2" and resume.flags["--mode"] == "interactive"
     row = sc.round()
-    assert (row["state"], row["agent_id"], row["head_sha"]) == ("running", FORK, HEAD)
+    assert (row["state"], row["agent_id"], row["head_sha"]) == ("pending", FORK, HEAD)
     assert row["note_sha256"] == doc["round"]["note_sha256"]  # the job read the stored note back
 
 
