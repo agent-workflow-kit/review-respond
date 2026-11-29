@@ -7,11 +7,11 @@ Run this once on a Mac before 1.0 (the macOS item of the [version roadmap](plan.
 ## How to run it
 
 - Use a Mac (Apple silicon or Intel) with the stock `/bin/zsh`, the Xcode command line tools, [`uv`](https://docs.astral.sh/uv/), `git` and the sibling tools from the README's Dependencies list.
-- Install every tool first, in your real environment: `uv tool install` under the private environment below would put the binaries in the private home, and they would vanish with it. The private environment keeps your real `PATH` and adds the directory of the installed binaries (see its first line).
-- Environments: M1, M2.1, M2.2, M2.3 and M3 run in the private environment. M2.4 and M5 run real, non-dry-run commands: they need a configured host and forgectl credentials, so run them where those credentials are available, against a disposable PR. M4 edits your real crontab in a fresh shell: read its warning first.
+- Install every tool first, in your real shell (M1.3 is the install of review-respond itself): `uv tool install` under the private environment below would put the binaries in the private home, and they would vanish with it. Enter the private environment only after M1.3; it keeps your real `PATH` and adds the directory of the installed binaries (see its first line).
+- Environments: M1.3 runs in your real shell, before you enter the private environment. The rest of M1, and M2.1, M2.2, M2.3 and M3, run in the private environment. M2.4 and M5 run real, non-dry-run commands: they need a configured host and forgectl credentials, so run them where those credentials are available, against a disposable PR. M4 edits your real crontab in a fresh shell: read its warning first.
 - The placeholders (`example.test`, PR references) must be replaced by a real host and a disposable PR of yours for the steps that contact a host. Never use a PR whose comments you would mind an agent reading.
 
-### Private environment (steps M1 to M3)
+### Private environment (steps M1.4 to M3, entered after M1.3)
 
 ```sh
 export REAL_BIN_DIR="$HOME/.local/bin"   # where `uv tool` put the binaries; adjust if different
@@ -34,7 +34,7 @@ M2.3, M3.3 and M5 need a valid config (M4 has its own, below). Start from the RE
 |---|---|---|---|
 | M1.1 | `uname -sm; sw_vers` | **To be observed**: record the macOS version and architecture. |
 | M1.2 | `git --version` | 2.34 or newer. macOS ships Apple Git; the Xcode or Homebrew one may differ: record which `which git` resolves. Hardened commit and push need 2.34. |
-| M1.3 | `uv tool install git+https://github.com/agent-workflow-kit/review-respond`, then `review-respond --version` | Prints `review-respond 0.0.0` today (the value is hard-coded in the package and does not follow the release); record the real version from `uv tool list` instead. The package needs Python 3.12 or newer; uv fetches one when none is installed. Record the Python version (`uv tool list --show-python` or `uv run python -V` in a checkout). |
+| M1.3 | In your real shell, before entering the private environment: `uv tool install git+https://github.com/agent-workflow-kit/review-respond`, then, in the private environment (enter it now), `review-respond --version` | Prints `review-respond 0.0.0` today (the value is hard-coded in the package and does not follow the release); record the real version from `uv tool list` instead. The package needs Python 3.12 or newer; uv fetches one when none is installed. Record the Python version (`uv tool list --show-python` or `uv run python -V` in a checkout). |
 | M1.4 | `review-respond validate` with no config | Runs the six checks and exits 0 or 12. Each missing sibling is named with its install command. No file appears under `$XDG_STATE_HOME` (`validate` never opens the state): `ls "$XDG_STATE_HOME"` is empty. |
 | M1.5 | `forgectl --version`, `agent-spawn --version`, `pr-comment --version`, `wtctl --version`, `claude-session --version` | Each at or above the Minimum column of the [Dependencies](interface.md#dependencies) table. `claude-session` must come from `uv tool install --link-mode=copy`: record whether a plain install is refused when launching the `respond` kind. |
 
@@ -74,7 +74,7 @@ chmod 600 "$RR_M4/config/review-respond/config.yaml"
 export XDG_CONFIG_HOME="$RR_M4/config" XDG_STATE_HOME="$RR_M4/state"
 ```
 
-Steps that need a different key (M4.7) use a copy of this file with `--config`. Remove `$RR_M4` after M4.10 (check `echo "$RR_M4"` first).
+Steps that need a different key (M4.7) use a copy of this file with `--config`. Remove `$RR_M4` after M4.10 (check `echo "$RR_M4"` first), then open a fresh shell (or run `unset XDG_CONFIG_HOME XDG_STATE_HOME`) before M5: M4's exported variables would otherwise point M5 at the removed directories.
 
 On macOS the first `crontab` write may raise a system permission prompt (Full Disk Access for the terminal) and `cron` itself may need the same: record what appeared.
 
@@ -94,7 +94,7 @@ On macOS the first `crontab` write may raise a system permission prompt (Full Di
 
 ## M5. Round and state files (optional, billed, disposable PR)
 
-These run real, non-dry-run commands against a real host: use your normal config (the minimal config above with a real host and its credential variable set), not the M4 one, a disposable PR and an environment where forgectl credentials are available. They write state under your real `XDG_STATE_HOME` or `$HOME/.local/state`.
+These run real, non-dry-run commands against a real host: use your normal config (the minimal config above with a real host and its credential variable set), not the M4 one, a disposable PR and an environment where forgectl credentials are available. Start from a fresh shell, or run `unset XDG_CONFIG_HOME XDG_STATE_HOME` (the M4 variables point at a removed directory), so that your real config lives at `~/.config/review-respond/config.yaml`. They write state under your real `XDG_STATE_HOME` or `$HOME/.local/state`.
 
 | ID | Step | Expected | Result |
 |---|---|---|---|

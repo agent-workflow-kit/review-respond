@@ -217,10 +217,15 @@ def test_no_private_names(name: str) -> None:
         assert word not in text
 
 
-def _flow_block() -> str:
+def _flow_section() -> str:
+    """The text of "The confirmation flow", up to the next heading."""
     match = re.search(r"^### The confirmation flow\n(.*?)(?=^#{2,3} )", README, re.M | re.S)
     assert match
-    (block,) = _code_blocks(match.group(1), "text")
+    return match.group(1)
+
+
+def _flow_block() -> str:
+    (block,) = _code_blocks(_flow_section(), "text")
     return block
 
 
@@ -238,7 +243,7 @@ def test_the_confirmation_flow_marks_exactly_the_unhandled_commands_planned() ->
         )
         if name not in handled:
             unhandled.add(name)
-    prose = "none of the commands marked planned exist yet" in README
+    prose = "none of the commands marked planned exist yet" in _flow_section()
     assert prose == bool(unhandled), (
         "the confirmation-flow prose 'none of the commands marked planned exist yet' must be "
         "present exactly while a command in the block is unhandled"
@@ -275,20 +280,17 @@ def test_flags_in_readme_command_blocks_exist_in_the_subparser() -> None:
     assert checked > 10
 
 
-_HOST_OK = (
-    ".yaml",
-    ".yml",
-    ".md",
-    ".py",
-    ".json",
-    ".jsonl",
-    ".db",
-    ".toml",
-    ".sh",
-    ".txt",
-    ".d",
-    ".env",
-)
+# Extensions that are not country-code TLDs. `.md`, `.py` and `.sh` are TLDs, so only the
+# specific file names below may end that way.
+_FILE_EXTENSIONS = (".yaml", ".yml", ".json", ".jsonl", ".db", ".toml", ".txt", ".d", ".env")
+_FILE_NAMES = {
+    "architecture.md",
+    "design-guide.md",
+    "design.md",
+    "interface.md",
+    "macos-checklist.md",
+    "plan.md",
+}
 _OTHER_OK = {
     "agent.timeout",
     "crontab.backup",
@@ -298,13 +300,37 @@ _OTHER_OK = {
 _HOSTS_ALLOWED = ("example.test", "github.com", "docs.astral.sh")
 
 
+def _token_is_allowed(token: str) -> bool:
+    """A dotted token is a placeholder host, a known file or an identifier, never a real host."""
+    if any(token == h or token.endswith("." + h) for h in _HOSTS_ALLOWED):
+        return True
+    if token in _FILE_NAMES or token in _OTHER_OK:
+        return True
+    return token.endswith(_FILE_EXTENSIONS)
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["gitlab.corp.sh", "wiki.company.md", "x.internal.py", "evilgithub.com", "git.example.testx"],
+)
+def test_the_host_matcher_rejects_look_alikes(token: str) -> None:
+    assert not _token_is_allowed(token)
+
+
+@pytest.mark.parametrize(
+    "token", ["git.example.test", "example.test", "api.github.com", "docs.astral.sh", "config.yaml"]
+)
+def test_the_host_matcher_accepts_placeholders_and_files(token: str) -> None:
+    assert _token_is_allowed(token)
+
+
 @pytest.mark.parametrize("name", ["README.md", "docs/macos-checklist.md"])
 def test_documents_name_only_placeholder_hosts(name: str) -> None:
     text = (ROOT / name).read_text()
     for token in re.findall(r"\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)+\b", text):
-        if token.endswith(_HOST_OK) or token.endswith(_HOSTS_ALLOWED):
+        if _token_is_allowed(token) or not re.search(r"\.[a-z]{2,}$", token):
             continue
-        assert not re.search(r"\.[a-z]{2,}$", token) or token in _OTHER_OK, (name, token)
+        raise AssertionError((name, token))
     for url in re.findall(r"https?://([^/\s)`]+)(/[^\s)`]*)?", text):
         host, path = url
         assert host in ("github.com", "docs.astral.sh"), (name, host)
