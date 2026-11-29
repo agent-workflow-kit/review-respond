@@ -937,7 +937,7 @@ def test_the_job_of_a_respond_round_uses_its_skill_mode_and_note(
 def test_a_human_respond_with_no_base_agent_and_no_fresh_opt_in_fails_the_round_internal(
     world: World, capsys: pytest.CaptureFixture[str], config: Path
 ) -> None:
-    from tests.test_job import Scene, log_text, script_throwaway
+    from tests.test_job import Scene, log_text, script_cleanup_fallbacks, script_throwaway
 
     prepared(world, capsys, config)
     world.drop_tool("jobsctl")
@@ -953,6 +953,7 @@ def test_a_human_respond_with_no_base_agent_and_no_fresh_opt_in_fails_the_round_
     root.chmod(0o700)
     sc = Scene(world, config, rid, root, Path(world.env["XDG_STATE_HOME"]) / "review-respond")
     world.fakes.install()
+    script_cleanup_fallbacks(world.fakes, rid)
     script_reads(world, agent_status=None)
     script_throwaway(sc)
     assert sc.job() == 1

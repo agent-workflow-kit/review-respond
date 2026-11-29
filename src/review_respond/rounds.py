@@ -814,7 +814,8 @@ class Rounds:
 
     def settle_pending(self, conn: sqlite3.Connection, round_id: str, to: str) -> bool:
         """``settle_pending`` with the lease's clock; it logs the ``round_state`` event when it
-        changed the round (the caller's transaction is the one that commits it)."""
+        changed the round (the caller's transaction is the one that commits it).
+        TODO(#29): re-verify: terminal round implies terminal record (see the function below)."""
         if not settle_pending(conn, round_id, to, now=self._now()):
             return False
         row = get_round(conn, round_id)
@@ -827,7 +828,11 @@ def settle_pending(conn: sqlite3.Connection, round_id: str, to: str, *, now: flo
     """``pending`` follows its record to ``confirmed``, ``rejected``, ``expired`` or ``closed``,
     inside the record's own transaction (the caller holds the lease that transaction checked and
     gives its clock's ``now``; ``Rounds.settle_pending`` does both). False when the round is not
-    pending (nothing is written)."""
+    pending (nothing is written).
+    TODO(#29): re-verify: terminal round implies terminal record (pushing/pending record keeps
+    the round pending); #29 must end the record and settle the round in one transaction and
+    re-check the cleanup selection (``cleanup.py`` selects throwaways by round state).
+    """
     if to not in SETTLED_BY_RECORD:
         raise ValueError("a pending round ends confirmed, rejected, expired or closed")
     row = get_round(conn, round_id)

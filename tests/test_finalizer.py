@@ -499,7 +499,9 @@ def test_a_done_run_with_a_valid_artifact_is_validated_and_the_round_stays_runni
     # TODO(#28)/TODO(#29): the stored diff and the pending record take over from here
     assert running.round()["state"] == "running" and running.comment_states()[C1] == "delivered"
     assert running.temp_files() == [] and "artifact_validated" in warnings(running.world)
-    assert [c.command for c in calls(running, "wtctl")][-1] == "show"
+    wtctl = [c.command for c in calls(running, "wtctl") if c.command != "--version"]
+    # the finalizer's own call is the last show; the state-wide cleanup (list) comes after it
+    assert wtctl == ["create", "show", "list"]
 
 
 @pytest.mark.parametrize(
@@ -710,8 +712,9 @@ def test_a_single_labelled_fork_of_the_base_is_recorded_and_finalized(
         "failed",
         "agent_failed",
     )
+    # the round ended: the cleanup of the same pass marked the fork and the pass tore it down
     assert sc.sql("SELECT agent_id, state, source, round FROM forks") == [
-        (FORK, "round", BASE, sc.rid)
+        (FORK, "torn_down", BASE, sc.rid)
     ]
     (listed,) = calls(sc, "agent-spawn", "list")[-1:]
     assert sorted(listed.flags["--label"]) == sorted([f"round={sc.rid}", "owner=review-respond"])

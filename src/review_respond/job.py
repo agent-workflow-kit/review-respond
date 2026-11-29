@@ -16,8 +16,10 @@ Boundaries (what this module does not do):
   with its comments ``delivered``; the job removes its prompt and profile files.
 - ``post-attention`` and the other hooks are TODO(#37) (the ``extra`` step of each ending
   transition).
-- Throwaway removal and fork teardown of an ended round are TODO(#26); a job that dies leaves
-  the temp files of its round for the cleanup (TODO(#26)) and the round for the finalizer (#24).
+- Throwaway removal and the fork marks of an ended round are ``cleanup.py`` (#26): the job runs
+  it for its own PR once the round is terminal and its leases are released; the fork is torn down
+  by the next ``check``. A job that dies leaves the temp files of its round to the sweep of the
+  cleanup and the round to the finalizer (#24).
 
 The job holds the ``round:`` lease for its life. It takes the PR's lease only for the PR and
 comment read, the record of that read and ``start`` (``_read_and_start``); every later transition
@@ -46,6 +48,7 @@ from typing import Any, Final
 from . import deps, labels, lineage
 from .artifact import FrozenRef, check_path_state, validate_artifact
 from .audit import LogWriter
+from .cleanup import Cleanup
 from .config import Config, default_config_path
 from .detect import Detection, PrFacts
 from .durations import parse_duration
@@ -342,6 +345,27 @@ class Job:
                 if installed:
                     signal.signal(signal.SIGTERM, previous)
                 lease.release()
+                self._cleanup_after_end()
+
+    def _cleanup_after_end(self) -> None:
+        """The cleanup rule after this job's terminal transition (docs/interface.md: Cleanup):
+        under the PR's lease taken without waiting (a held lease leaves it to the next ``check``).
+        Never changes the job's exit code and never raises."""
+        try:
+            row = get_round(self.store.conn, self.rid)
+            if row is None or row.state not in TERMINAL_STATES:
+                return
+            held = self.store.try_acquire(
+                pr_lease_key(pr_digest(row.pr)), on_event=self.log.lease_callback()
+            )
+            if held is None:
+                return
+            try:
+                Cleanup(self.store, self.spawn_gw.wtctl, self.log).run_pr(held, row.pr)
+            finally:
+                held.release()
+        except Exception as exc:  # noqa: BLE001 - the round is recorded; check retries the cleanup
+            self._warn("job_cleanup_failed", _describe(exc))
 
     def cleanup_files(self) -> None:
         """Remove the prompt and profile of the round once nothing needs them: the round ended,
@@ -661,7 +685,7 @@ class Job:
             return self._failed_internal()
         try:
             # recorded once it is this round's, before the root is judged: a refused throwaway
-            # is left for the cleanup (#26)
+            # is left for the cleanup (cleanup.py)
             self.rounds.record_throwaway(self.rid, tw_id)
         except ValueError:  # not a plain identifier: nothing to record
             self._warn("throwaway_unreadable")
