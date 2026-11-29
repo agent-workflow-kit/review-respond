@@ -24,8 +24,8 @@ from review_respond.gateway import Gateway, Wtctl
 from review_respond.prune import _Prune  # pyright: ignore[reportPrivateUsage]
 from review_respond.store import Store, open_state_dir, pass_lease_key, pr_digest
 from tests.harness import schemas
-from tests.harness.clock import FakeClock
 from tests.harness.agents import wt_record
+from tests.harness.clock import FakeClock
 from tests.harness.fakes import Fakes
 from tests.harness.throwaways import list_doc, record, removed, wt_error
 

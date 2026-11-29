@@ -775,7 +775,9 @@ def test_subprocess_version_and_no_tty_actor(tmp_path: Path) -> None:
 
 def test_subprocess_result_file_and_unimplemented(tmp_path: Path) -> None:
     result = tmp_path / "r.json"
-    proc = run_subprocess(tmp_path, "confirm", "rp-aaaaaaaa", "--json", "--result-file", str(result))
+    proc = run_subprocess(
+        tmp_path, "confirm", "rp-aaaaaaaa", "--json", "--result-file", str(result)
+    )
     assert proc.returncode == 1
     assert result.read_text() == proc.stdout
 
