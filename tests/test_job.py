@@ -164,16 +164,22 @@ def script_cleanup_fallbacks(fakes: Fakes, rid: str) -> None:
     ``tests/test_check_cleanup.py`` test the cleanup; here it is only allowed to find nothing."""
     from tests.harness.throwaways import list_doc, record, removed
 
+    # The only commands a fallback may answer (``Fakes.assert_clean`` checks it at teardown, and
+    # the matches below make every other call fail loudly as unscripted).
+    fakes.expected_fallbacks = frozenset(
+        {("wtctl", "show"), ("wtctl", "remove"), ("wtctl", "list"), ("agent-spawn", "teardown")}
+    )
     match = {"positionals": {"selector": "wt-throwaa2"}}
     fakes.script("wtctl", "show", json=record("wt-throwaa2", rid), match=match, times=None,
                  fallback=True)  # fmt: skip
     fakes.script("wtctl", "remove", json=removed("wt-throwaa2", rid), match=match, times=None,
                  fallback=True)  # fmt: skip
-    fakes.script("wtctl", "list", json=list_doc(), times=None, fallback=True)
+    fakes.script("wtctl", "list", json=list_doc(), times=None, fallback=True,
+                 match={"flags": {"--throwaways": True}})  # fmt: skip
     fakes.script(
         "agent-spawn", "teardown",
         json={"agent": agent_doc(agent_id=FORK), "worktrees": [], "warnings": []},
-        schema=False, times=None, fallback=True,
+        schema=False, times=None, fallback=True, match={"positionals": {"agent_id": FORK}},
     )  # fmt: skip
 
 

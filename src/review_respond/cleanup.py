@@ -34,6 +34,10 @@ Seams owned by later issues:
   or ``pushed`` (not ``pushing``). Both are selected from recorded ids, like the round
   throwaway; ``throwaway_cleanups.role`` already allows ``clean``.
 - TODO(#29): ``end_record`` calls ``Cleanup.run_pr`` after the transaction that ends a record.
+  TODO(#29): re-verify: terminal round implies terminal record (pushing/pending record keeps the
+  round pending); #29 must end the record and settle the round in one transaction and re-check
+  cleanup selection (``tests/test_cleanup.py`` has a tripwire for the day a ``records`` table
+  exists).
 - TODO(#39): ``prune`` removes unknown-labelled throwaways older than a day and deletes the
   ``throwaway_cleanups`` rows with their rounds (the foreign key cascades).
 """
@@ -42,6 +46,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -57,11 +62,15 @@ from .store import Lease, pass_lease_key, pr_digest, pr_lease_key
 
 ACTOR: Final = lineage.ACTOR
 STUCK_AFTER: Final = 3
+PR_BUDGET: Final = 15.0  # seconds one ``run_pr`` may spend on throwaways while it holds the lease
+CALL_TIMEOUT: Final = 10.0  # seconds one cleanup ``wtctl show`` or ``remove`` may take
 MAX_PER_PR: Final = 20  # throwaways looked at per PR and pass
 MAX_SWEPT: Final = 200  # temp files looked at per directory and pass
 MAX_LISTED: Final = 500  # wtctl records looked at per pass
 MAX_UNKNOWN_WARNED: Final = 20
 TOMBSTONES: Final = frozenset({"removed", "gone", "forgotten"})
+
+_monotonic = time.monotonic  # the clock of PR_BUDGET (tests replace it)
 
 _WT_RE: Final = re.compile(r"wt-[a-z2-7]{8}")
 _ROUND_RE: Final = re.compile(r"rd-[a-z2-7]{8}")
@@ -95,12 +104,18 @@ def _error_reason(result: Result) -> str | None:
 
 
 def _record_of(result: Result) -> dict[str, Any] | None:
-    """The wtctl record of a ``show`` answer (bare, or under ``record``); None when unreadable."""
+    """The wtctl record of a ``show`` answer (bare, or under ``record``); None when it is not a
+    record (an unreadable answer, an error envelope, ``{}``): it needs a string ``id``,
+    ``object_type`` and ``state``."""
     doc = result.json
     if not result.ok or not isinstance(doc, dict):
         return None
     inner = doc.get("record", doc)  # pyright: ignore[reportUnknownMemberType]
-    return inner if isinstance(inner, dict) else None  # pyright: ignore[reportUnknownVariableType]
+    if not isinstance(inner, dict):
+        return None
+    if not all(isinstance(inner.get(k), str) for k in ("id", "object_type", "state")):  # pyright: ignore[reportUnknownMemberType]
+        return None
+    return inner  # pyright: ignore[reportUnknownVariableType]
 
 
 class Cleanup:
@@ -127,7 +142,8 @@ class Cleanup:
             " SELECT r.pr AS pr FROM rounds r"
             f"  WHERE r.state IN ({_TERMINAL_SQL}) AND r.throwaway_id IS NOT NULL"
             "   AND NOT EXISTS (SELECT 1 FROM throwaway_cleanups c"
-            "                   WHERE c.throwaway_id = r.throwaway_id AND c.state != 'pending')"
+            "                   WHERE c.throwaway_id = r.throwaway_id"
+            "                   AND (c.state != 'pending' OR c.round != r.id))"
             " UNION SELECT f.pr FROM forks f JOIN rounds r ON r.id = f.round"
             f"  WHERE f.state = 'round' AND r.state IN ({_TERMINAL_SQL})"
             " UNION SELECT p.pr FROM prs p JOIN forks f ON f.agent_id = p.base_agent"
@@ -177,17 +193,27 @@ class Cleanup:
 
     def _remove_throwaways(self, lease: Lease, pr: str, report: Report) -> None:
         conn: sqlite3.Connection = self.store.conn
+        started = _monotonic()
+        # TODO(#29): re-verify: terminal round implies terminal record (pushing/pending record
+        # keeps the round pending); #29 must end the record and settle the round in one
+        # transaction and re-check this selection.
+        # The least recently attempted first (a throwaway never looked at has no row), so rows
+        # that stay pending cannot starve the ones behind them.
         found = conn.execute(
-            "SELECT r.id, r.throwaway_id FROM rounds r WHERE r.pr = ?"
+            "SELECT r.id, r.throwaway_id FROM rounds r"
+            " LEFT JOIN throwaway_cleanups c ON c.throwaway_id = r.throwaway_id"
+            " WHERE r.pr = ?"
             f" AND r.state IN ({_TERMINAL_SQL}) AND r.throwaway_id IS NOT NULL"
-            " AND NOT EXISTS (SELECT 1 FROM throwaway_cleanups c"
-            "                 WHERE c.throwaway_id = r.throwaway_id AND c.state != 'pending')"
-            " ORDER BY r.ended_at, r.id LIMIT ?",
+            " AND (c.throwaway_id IS NULL OR (c.state = 'pending' AND c.round = r.id))"
+            " ORDER BY coalesce(c.updated_at, 0), r.ended_at, r.id LIMIT ?",
             (pr, MAX_PER_PR),
         ).fetchall()
         for round_id, wt in found:
+            if _monotonic() - started >= PR_BUDGET:
+                return  # the rest stays pending for the next pass (the lease is not held long)
             lease.renew()
-            self._one(lease, pr, round_id, wt, report)
+            if self._one(lease, pr, round_id, wt, report):
+                return  # a wtctl call timed out: one timeout per pass, not one per throwaway
 
     def _row(self, wt: str) -> tuple[str, str, int, float | None] | None:
         row = self.store.conn.execute(
@@ -247,63 +273,76 @@ class Cleanup:
         if stuck:
             self._warn("throwaway_stuck", wt)
 
-    def _one(self, lease: Lease, pr: str, round_id: str, wt: str, report: Report) -> None:
+    def _one(self, lease: Lease, pr: str, round_id: str, wt: str, report: Report) -> bool:
+        """Look at one throwaway; True when a wtctl call timed out (the pass ends there)."""
         row = self._row(wt)
         if row is not None and row[0] != round_id:
-            return  # another round recorded the same id: never act on it from here
+            # another round recorded the same id and owns its row (the table is keyed by the id):
+            # never act on it from here; it is not selected again once that row is final
+            self._warn("unknown_throwaway", wt, pr=pr)
+            report.skipped.append(wt)
+            return False
         if not _WT_RE.fullmatch(wt):
             self._warn("unknown_throwaway", wt, pr=pr)
             self._finish(lease, round_id, wt, "skipped")
             report.skipped.append(wt)
-            return
+            return False
         verdict = self._look(wt, round_id)
-        if verdict == "unreadable":
+        if verdict in ("unreadable", "timeout"):
             report.failed.append(wt)
             self._warn("throwaway_unreadable", wt, pr=pr)
             self._not_done(lease, round_id, wt)
-            return
+            return verdict == "timeout"
         if verdict == "foreign":
             self._warn("unknown_throwaway", wt, pr=pr)
             self._finish(lease, round_id, wt, "skipped")
             report.skipped.append(wt)
-            return
+            return False
         if verdict == "gone":
             self._finish(lease, round_id, wt, "removed")
             report.removed.append(wt)
-            return
+            return False
+        # the lease may have gone while wtctl was asked: remove nothing on a lease that is not ours
+        lease.renew()
+        if lease.lost:
+            raise CliError("lease_lost", f"the {lease.key} lease was lost; cleanup stops")
         outcome = self._remove(wt)
         lease.renew()
         if outcome == "removed":
             self._finish(lease, round_id, wt, "removed")
             report.removed.append(wt)
-            return
+            return False
         if outcome == "in_use":
             report.in_use.append(wt)
         else:
             report.failed.append(wt)
             self._warn("throwaway_remove_failed", f"{wt}:{outcome}", pr=pr)
         self._not_done(lease, round_id, wt)
+        return outcome == "timeout"
 
     def _look(self, wt: str, round_id: str) -> str:
-        """``ours`` (remove it), ``gone``, ``foreign`` (a record that is not this round's
-        throwaway) or ``unreadable`` (nothing is decided)."""
+        """``ours`` (remove it), ``gone``, ``foreign`` (a well-formed record that is not this
+        round's throwaway), ``unreadable`` (nothing is decided) or ``timeout`` (unreadable, and
+        wtctl did not answer in time)."""
         try:
-            result = self.wtctl.show(wt)
+            result = self.wtctl.show(wt, timeout=CALL_TIMEOUT)
         except GatewayError:
             return "unreadable"
-        if result.timed_out or result.overflow:
+        if result.timed_out:
+            return "timeout"
+        if result.overflow:
             return "unreadable"
         if result.returncode == 10:
             return "gone"
         record = _record_of(result)
         if record is None:
             return "unreadable"
-        if record.get("id") == wt and record.get("state") in TOMBSTONES:
+        if record["id"] == wt and record["state"] in TOMBSTONES:
             return "gone"
         want = labels.throwaway_labels(role="round", round_id=round_id).labels
         if (
-            record.get("id") != wt
-            or record.get("object_type") != "throwaway"
+            record["id"] != wt
+            or record["object_type"] != "throwaway"
             or not all(labels.has_label(record.get("labels"), k, v) for k, v in want)
         ):
             return "foreign"
@@ -312,7 +351,7 @@ class Cleanup:
     def _remove(self, wt: str) -> str:
         """``removed``, ``in_use`` or the failure key for the warning."""
         try:
-            result = self.wtctl.remove(wt, actor=ACTOR)
+            result = self.wtctl.remove(wt, actor=ACTOR, timeout=CALL_TIMEOUT)
         except GatewayError:
             return "gateway"
         if result.timed_out:
@@ -362,7 +401,7 @@ class Cleanup:
             if (
                 not isinstance(wt, str)
                 or not _WT_RE.fullmatch(wt)
-                or rec.get("state") in TOMBSTONES  # pyright: ignore[reportUnknownMemberType]
+                or _tombstoned(rec.get("state"))  # pyright: ignore[reportUnknownMemberType]
                 or not labels.has_label(rec.get("labels"), "app", labels.APP)  # pyright: ignore[reportUnknownMemberType]
             ):
                 continue
@@ -372,6 +411,9 @@ class Cleanup:
                 and _ROUND_RE.fullmatch(rid) is not None
                 and conn.execute("SELECT 1 FROM rounds WHERE id = ?", (rid,)).fetchone() is not None
             )
+            # TODO(#39): prune must also remove throwaways labelled with a terminal round whose
+            # throwaway_id is NULL (a job killed between ``wtctl create`` and
+            # ``record_throwaway``): they count as known here, so they are never warned or removed.
             if known:
                 continue
             report.unknown.append(wt)
@@ -398,6 +440,10 @@ class Cleanup:
                         report.swept.append(f"{sub}/{name}")
                 except (OSError, CliError, ValueError):
                     self._warn("temp_file_left", f"{sub}/{name}")
+
+
+def _tombstoned(state: object) -> bool:
+    return isinstance(state, str) and state in TOMBSTONES
 
 
 def _label_value(items: object, key: str) -> str | None:

@@ -228,6 +228,21 @@ def test_every_jobsctl_wrapper_caps_its_output(
     assert all(a.overflow and len(a.stdout) <= 4096 for a in answers)
 
 
+def test_the_wtctl_cleanup_calls_cap_their_output_and_take_a_timeout(
+    gateway: Gateway, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from review_respond import gateway as gateway_mod
+
+    monkeypatch.setattr(gateway_mod, "WTCTL_OUTPUT_CAP", 2048)
+    for command in ("show", "remove"):
+        fakes.script("wtctl", command, stdout="x" * 20000, schema=False)
+    answers = [
+        gateway.wtctl.show("wt-aaaaaaaa", timeout=10.0),
+        gateway.wtctl.remove("wt-aaaaaaaa", timeout=10.0),
+    ]
+    assert all(a.overflow and len(a.stdout) <= 4096 for a in answers)
+
+
 def test_claude_session_kinds(gateway: Gateway, fakes: Fakes) -> None:
     accept(fakes, "claude-session", "kinds")
     gateway.claude_session.kinds()

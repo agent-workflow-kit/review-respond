@@ -34,6 +34,7 @@ class Call:
     positionals: dict[str, Any]
     tail: list[str]
     pid: int = 0  # the fake process that answered (to reap it exactly)
+    fallback: bool = False  # answered by an entry scripted with ``fallback=True``
 
     @property
     def tokens(self) -> list[str]:
@@ -47,6 +48,8 @@ class Fakes:
         self.root = root
         self.bin_dir = root / "bin"
         self.state_dir = root / "state"
+        # (tool, command) pairs a scene's ``fallback=True`` entries may answer; None: not checked
+        self.expected_fallbacks: frozenset[tuple[str, str]] | None = None
         self.install()
 
     def install(self) -> None:
@@ -184,10 +187,16 @@ class Fakes:
                 positionals=parsed.get("positionals", {}),
                 tail=parsed.get("tail", []),
                 pid=int(rec.get("pid", 0)),
+                fallback=bool(rec.get("fallback", False)),
             )
             if (tool is None or call.tool == tool) and (command is None or call.command == command):
                 out.append(call)
         return out
+
+    def fallback_hits(self) -> list[Call]:
+        """The calls a ``fallback=True`` entry answered (a scene's defaults for calls a test does
+        not care about)."""
+        return [c for c in self.calls() if c.fallback]
 
     def violations(self) -> list[dict[str, Any]]:
         return self._read("violations.jsonl")
@@ -201,6 +210,13 @@ class Fakes:
         return found
 
     def assert_clean(self) -> None:
+        if self.expected_fallbacks is not None:
+            stray = [
+                f"{c.tool} {c.command}"
+                for c in self.fallback_hits()
+                if (c.tool, c.command or "") not in self.expected_fallbacks
+            ]
+            assert not stray, f"a scene fallback answered an unexpected call: {stray}"
         found = self.violations()
         if found:
             lines = [

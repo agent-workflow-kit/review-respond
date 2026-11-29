@@ -579,7 +579,12 @@ def main(prog: str, base: Path | None = None, argv: Sequence[str] | None = None)
                 {"tool": prog, "kind": "unscripted", "argv": tokens, "command": parsed.command}
             )
         else:
-            record.update(outcome="matched", entry=entry["id"], exit=entry["result"]["exit"])
+            record.update(
+                outcome="matched",
+                entry=entry["id"],
+                exit=entry["result"]["exit"],
+                fallback=bool(entry.get("fallback")),
+            )
             state.record_call(record)
     if entry is None:
         message = f"{prog}: no response scripted for this call"

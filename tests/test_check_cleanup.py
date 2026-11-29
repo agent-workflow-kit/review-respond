@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from review_respond.cleanup import Cleanup
 from review_respond.cli import main
 from review_respond.store import Store, open_state_dir, pr_digest, pr_lease_key
 from tests.harness import builders
@@ -251,6 +252,19 @@ def test_a_failing_wtctl_is_a_warning_and_the_forks_are_still_torn_down(
     assert fork_state(scene) == "torn_down"
 
 
+def test_a_fork_of_a_terminal_round_without_a_throwaway_is_marked_by_the_pass(
+    scene: Scene, capsys: pytest.CaptureFixture[str]
+) -> None:
+    end_round(scene)
+    scene.sql("DROP TRIGGER rounds_terminal_is_immutable")
+    scene.sql("UPDATE rounds SET throwaway_id = NULL")  # nothing for the throwaway rule to do
+    scene.fakes.script("agent-spawn", "teardown", json=error_doc("internal"), exit=12,
+                       schema=False)  # fmt: skip
+    assert check(scene, capsys) == 0
+    assert fork_state(scene) == "teardown_pending"  # marked by prs_with_work's fork branch
+    assert scene.fakes.calls("wtctl", "show") == []
+
+
 def test_check_for_one_pr_cleans_that_pr_and_skips_the_state_wide_steps(
     scene: Scene, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -316,9 +330,12 @@ def test_a_job_whose_round_stays_running_cleans_nothing(job_scene: Scene) -> Non
 
 
 def test_a_job_that_cannot_take_the_pr_lease_leaves_the_cleanup_to_check(
-    job_scene: Scene, capsys: pytest.CaptureFixture[str]
+    job_scene: Scene, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import threading
+
+    real = Cleanup.run_pr
+    calls = spy_run_pr(monkeypatch)
 
     go = job_scene.world.root / "lease-held"
     after_launch("failed", wait_for=go)(job_scene)
@@ -338,6 +355,8 @@ def test_a_job_that_cannot_take_the_pr_lease_leaves_the_cleanup_to_check(
 
     t = during(job_scene, "agent-spawn", "wait", hold)
     assert job_scene.job() == 12
+    assert calls == []  # no lease, no cleanup
+    monkeypatch.setattr(Cleanup, "run_pr", real)
     release.set()
     t.join(timeout=60)
     assert job_scene.calls("wtctl", "remove") == []
@@ -353,3 +372,38 @@ def test_a_job_that_cannot_take_the_pr_lease_leaves_the_cleanup_to_check(
     capsys.readouterr()
     assert job_scene.sql("SELECT state FROM throwaway_cleanups") == [("removed",)]
     assert job_scene.sql("SELECT state FROM forks") == [("torn_down",)]
+
+
+def spy_run_pr(monkeypatch: pytest.MonkeyPatch, *, fail: bool = False) -> list[str]:
+    calls: list[str] = []
+    real = Cleanup.run_pr
+
+    def spy(self: Cleanup, lease: Any, pr: str) -> Any:
+        calls.append(pr)
+        if fail:
+            raise RuntimeError("cleanup broke")
+        return real(self, lease, pr)
+
+    monkeypatch.setattr(Cleanup, "run_pr", spy)
+    return calls
+
+
+def test_a_cleanup_that_raises_is_a_warning_and_leaves_the_exit_code_and_the_lease(
+    job_scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    after_launch("failed")(job_scene)
+    calls = spy_run_pr(monkeypatch, fail=True)
+    code = job_scene.job()
+    assert calls == [PR7] and code in (1, 12)
+    assert ("job_cleanup_failed", "RuntimeError: cleanup broke") in warnings(job_scene.world)
+    with holding(job_scene, pr_lease_key(pr_digest(PR7))):
+        pass  # the PR lease was released
+
+
+def test_a_job_whose_round_did_not_end_never_runs_the_cleanup(
+    job_scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = spy_run_pr(monkeypatch)
+    happy(job_scene)
+    job_scene.job()
+    assert job_scene.round()["state"] == "running" and calls == []

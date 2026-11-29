@@ -15,10 +15,12 @@ from typing import Any
 
 import pytest
 
+from review_respond import cleanup as cleanup_mod
 from review_respond import lineage
 from review_respond.audit import JsonlFile, LogWriter
-from review_respond.cleanup import STUCK_AFTER, Cleanup
-from review_respond.gateway import Gateway, Wtctl
+from review_respond.cleanup import Cleanup
+from review_respond.errors import CliError
+from review_respond.gateway import Gateway, GatewayError, Result, Wtctl
 from review_respond.store import Store, open_state_dir, pass_lease_key
 from tests.harness import schemas
 from tests.harness.clock import FakeClock
@@ -266,6 +268,8 @@ def test_a_recorded_id_that_is_not_a_plain_identifier_is_not_sent_to_wtctl(
     assert env.lease is not None
     cleaner.run_pr(env.lease, env.pr)
     assert fakes.calls("wtctl") == []
+    assert ("unknown_throwaway", "--force") in warnings(store)
+    assert rows(store) == {"--force": ("skipped", 0)}
 
 
 # ---- the answers of wtctl ----------------------------------------------------------------------
@@ -276,7 +280,7 @@ def test_in_use_is_retried_every_pass_without_a_warning_until_it_succeeds(
 ) -> None:
     rid = ended(env, "failed")
     assert env.lease is not None
-    for n in range(1, STUCK_AFTER):
+    for n in range(1, 3):
         script_show(fakes, WT1, rid)
         script_remove(fakes, WT1, exit=20, reason="in_use")
         report = cleaner.run_pr(env.lease, env.pr)
@@ -286,7 +290,7 @@ def test_in_use_is_retried_every_pass_without_a_warning_until_it_succeeds(
     script_show(fakes, WT1, rid)
     script_remove(fakes, WT1, rid)
     assert cleaner.run_pr(env.lease, env.pr).removed == [WT1]
-    assert rows(store) == {WT1: ("removed", STUCK_AFTER - 1)}
+    assert rows(store) == {WT1: ("removed", 2)}
 
 
 def test_many_in_use_passes_report_stuck_once_and_keep_retrying(
@@ -294,12 +298,12 @@ def test_many_in_use_passes_report_stuck_once_and_keep_retrying(
 ) -> None:
     rid = ended(env, "failed")
     assert env.lease is not None
-    for _ in range(STUCK_AFTER + 3):
+    for _ in range(6):
         script_show(fakes, WT1, rid)
         script_remove(fakes, WT1, exit=20, reason="in_use")
         cleaner.run_pr(env.lease, env.pr)
     assert warnings(store) == [("throwaway_stuck", WT1)]
-    assert rows(store) == {WT1: ("pending", STUCK_AFTER + 3)}
+    assert rows(store) == {WT1: ("pending", 6)}
 
 
 @pytest.mark.parametrize(
@@ -357,6 +361,10 @@ def test_a_gone_record_is_removed_without_a_remove_call(
     assert env.lease is not None
     assert cleaner.run_pr(env.lease, env.pr).removed == [WT1]
     assert fakes.calls("wtctl", "remove") == []
+    assert rows(store) == {WT1: ("removed", 0)}
+    shows = len(fakes.calls("wtctl", "show"))
+    assert cleaner.run_pr(env.lease, env.pr).removed == []
+    assert len(fakes.calls("wtctl", "show")) == shows  # a finished throwaway is never asked again
 
 
 @pytest.mark.parametrize("how", ["exit12", "notjson"])
@@ -388,16 +396,14 @@ def test_hostile_sibling_output_never_changes_the_outcome(
 def test_at_most_a_bounded_number_of_throwaways_per_pr_and_pass(
     env: Env, store: Store, cleaner: Cleanup, fakes: Fakes
 ) -> None:
-    from review_respond.cleanup import MAX_PER_PR
-
-    total = MAX_PER_PR + 3
+    total = 23  # the documented bound is 20 throwaways per PR and pass
     for n in range(total):
         tag = chr(ord("a") + n // 26) + chr(ord("a") + n % 26)
         ended(env, "failed", wt=f"wt-tttttt{tag}", agent=f"ag-ffffff{tag}")
     fakes.script("wtctl", "show", json=record(WT1, "rd-aaaaaaaa"), times=None, schema=False)
     assert env.lease is not None
     cleaner.run_pr(env.lease, env.pr)
-    assert len(fakes.calls("wtctl", "show")) == MAX_PER_PR
+    assert len(fakes.calls("wtctl", "show")) == 20
     cleaner.run_pr(env.lease, env.pr)
     assert len(fakes.calls("wtctl", "show")) == total  # the rest on the next pass
     assert len(rows(store)) == total
@@ -447,7 +453,6 @@ def test_the_pr_base_fork_and_the_original_agent_are_never_marked(
 ) -> None:
     rid = ended(env, "pending", wt=None)
     switch(env, rid)
-    env.rounds.request_cancel  # noqa: B018 - the round is pending; the base fork is in state base
     assert env.lease is not None
     cleaner.run_pr(env.lease, env.pr)
     assert states(env) == {FORK1: "base"}
@@ -661,3 +666,298 @@ def test_a_wtctl_that_cannot_be_run_decides_nothing(
     cleaner.run_global(held)
     held.release()
     assert ("throwaway_list_failed", None) in warnings(store)
+
+
+# ---- review round 1: bounded lease hold, starvation, hardened verdicts -------------------------
+
+
+def res(code: int = 0, doc: Any = None, **kw: Any) -> Result:
+    return Result(argv=("wtctl",), returncode=code, stdout="", stderr="", json=doc, **kw)
+
+
+class StubWtctl:
+    """A wtctl whose answers are code, for timeouts, overflow and lease timing. ``show`` answers
+    the ``ours`` record of the round that recorded the id unless ``on_show`` says otherwise."""
+
+    def __init__(self, store: Store, *, on_show: Any = None, on_remove: Any = None) -> None:
+        self.store = store
+        self.on_show = on_show
+        self.on_remove = on_remove
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    def show(self, selector: str, **kw: Any) -> Result:
+        self.calls.append(("show", selector, kw))
+        if self.on_show is not None:
+            return self.on_show(selector)  # type: ignore[no-any-return]
+        (rid,) = self.store.conn.execute(
+            "SELECT id FROM rounds WHERE throwaway_id = ?", (selector,)
+        ).fetchone()
+        return res(0, record(selector, rid))
+
+    def remove(self, selector: str, **kw: Any) -> Result:
+        self.calls.append(("remove", selector, kw))
+        if self.on_remove is not None:
+            return self.on_remove(selector)  # type: ignore[no-any-return]
+        return res(0, removed(selector))
+
+    def list(self, **_kw: Any) -> Result:
+        return res(0, list_doc())
+
+    def of(self, command: str) -> list[str]:
+        return [c[1] for c in self.calls if c[0] == command]
+
+
+def many(env: Env, count: int) -> list[str]:
+    """``count`` failed rounds, each with its own fork and throwaway; the throwaway ids."""
+    out = []
+    for n in range(count):
+        tag = chr(ord("a") + n // 26) + chr(ord("a") + n % 26)
+        ended(env, "failed", wt=f"wt-tttttt{tag}", agent=f"ag-ffffff{tag}")
+        out.append(f"wt-tttttt{tag}")
+    return out
+
+
+def test_a_throwaway_that_stays_pending_cannot_starve_the_ones_behind_it(
+    env: Env, store: Store, cleaner: Cleanup
+) -> None:
+    wts = many(env, 21)
+    stub = StubWtctl(store, on_remove=lambda wt: res(20, wt_error("refused", "held")))
+    cleaner.wtctl = stub  # type: ignore[assignment]
+    assert env.lease is not None
+    cleaner.run_pr(env.lease, env.pr)
+    first = stub.of("show")
+    assert len(first) == 20
+    cleaner.run_pr(env.lease, env.pr)
+    never = (set(wts) - set(first)).pop()
+    assert stub.of("show")[20] == never  # the 21st is the first one looked at in pass two
+
+
+def test_a_pass_stops_when_its_time_budget_is_spent(
+    env: Env, store: Store, cleaner: Cleanup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wts = many(env, 3)
+    clock = [0.0]
+
+    def tick() -> float:
+        clock[0] += 1.0  # one second per reading: the start and one check per throwaway
+        return clock[0]
+
+    monkeypatch.setattr(cleanup_mod, "_monotonic", tick)
+    monkeypatch.setattr(cleanup_mod, "PR_BUDGET", 2.5)
+    stub = StubWtctl(store, on_remove=lambda wt: res(20, wt_error("in_use", "in_use")))
+    cleaner.wtctl = stub  # type: ignore[assignment]
+    assert env.lease is not None
+    cleaner.run_pr(env.lease, env.pr)
+    assert len(stub.of("show")) == 2 and len(rows(store)) == 2  # the third waits, still pending
+    clock[0] = 0.0
+    cleaner.run_pr(env.lease, env.pr)
+    third = next(wt for wt in wts if wt not in {c for c in stub.of("show")[:2]})
+    assert stub.of("show")[2] == third  # the next pass starts with the one never looked at
+
+
+def test_the_cleanup_budget_is_fifteen_seconds_and_each_call_ten() -> None:
+    assert (cleanup_mod.PR_BUDGET, cleanup_mod.CALL_TIMEOUT) == (15.0, 10.0)
+
+
+def test_a_hung_show_ends_the_pass_after_one_timeout(
+    env: Env, store: Store, cleaner: Cleanup
+) -> None:
+    many(env, 3)
+    stub = StubWtctl(store, on_show=lambda wt: res(-15, None, timed_out=True))
+    cleaner.wtctl = stub  # type: ignore[assignment]
+    assert env.lease is not None
+    report = cleaner.run_pr(env.lease, env.pr)
+    assert len(stub.calls) == 1 and stub.calls[0][2] == {"timeout": 10.0}
+    assert len(report.failed) == 1
+    assert sorted(v[1] for v in rows(store).values()) == [1]  # it counts as a pass without success
+
+
+def test_a_hung_remove_ends_the_pass_after_one_timeout(
+    env: Env, store: Store, cleaner: Cleanup
+) -> None:
+    many(env, 3)
+    stub = StubWtctl(store, on_remove=lambda wt: res(-15, None, timed_out=True))
+    cleaner.wtctl = stub  # type: ignore[assignment]
+    assert env.lease is not None
+    cleaner.run_pr(env.lease, env.pr)
+    assert [c[0] for c in stub.calls] == ["show", "remove"]
+    assert stub.calls[1][2] == {"actor": "auto:review-respond", "timeout": 10.0}
+    assert [v[1] for v in rows(store).values()] == [1]
+    assert any(code == "throwaway_remove_failed" for code, _ in warnings(store))
+
+
+def test_a_lease_lost_between_show_and_remove_removes_nothing(
+    env: Env, store: Store, cleaner: Cleanup
+) -> None:
+    ended(env, "failed")
+
+    def show(wt: str) -> Result:
+        with store.transaction() as conn:
+            conn.execute("DELETE FROM leases")  # the lease goes while wtctl is asked
+        return res(0, record(wt, rid))
+
+    (rid,) = store.conn.execute("SELECT id FROM rounds").fetchone()
+    stub = StubWtctl(store, on_show=show)
+    cleaner.wtctl = stub  # type: ignore[assignment]
+    assert env.lease is not None
+    with pytest.raises(CliError) as err:
+        cleaner.run_pr(env.lease, env.pr)
+    assert err.value.code == "lease_lost"
+    assert stub.of("remove") == []
+
+
+@pytest.mark.parametrize("state", [["active"], {"a": 1}, None, 7])
+def test_a_show_whose_state_is_not_a_string_is_unreadable(
+    env: Env, store: Store, cleaner: Cleanup, fakes: Fakes, state: Any
+) -> None:
+    rid = ended(env, "failed")
+    fakes.script("wtctl", "show", json=record(WT1, rid) | {"state": state}, schema=False)
+    assert env.lease is not None
+    report = cleaner.run_pr(env.lease, env.pr)
+    assert report.failed == [WT1] and fakes.calls("wtctl", "remove") == []
+    assert rows(store) == {WT1: ("pending", 1)}
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [{}, {"error": {"code": "internal", "message": "x"}}, {"record": {}}, {"record": "x"}, [1]],
+)
+def test_an_answer_that_is_not_a_record_is_unreadable_not_foreign(
+    env: Env, store: Store, cleaner: Cleanup, fakes: Fakes, doc: Any
+) -> None:
+    ended(env, "failed")
+    fakes.script("wtctl", "show", json=doc, schema=False)
+    assert env.lease is not None
+    report = cleaner.run_pr(env.lease, env.pr)
+    assert report.failed == [WT1] and report.skipped == []
+    assert rows(store) == {WT1: ("pending", 1)}  # retried, not a permanent skip
+    assert ("throwaway_unreadable", WT1) in warnings(store)
+
+
+def test_an_id_that_is_not_a_string_is_unreadable(
+    env: Env, store: Store, cleaner: Cleanup, fakes: Fakes
+) -> None:
+    rid = ended(env, "failed")
+    fakes.script("wtctl", "show", json=record(WT1, rid) | {"id": ["x"]}, schema=False)
+    assert env.lease is not None
+    assert cleaner.run_pr(env.lease, env.pr).failed == [WT1]
+    assert rows(store) == {WT1: ("pending", 1)}
+
+
+def test_a_record_in_the_list_with_an_odd_state_cannot_abort_the_global_run(
+    env: Env, store: Store, cleaner: Cleanup, fakes: Fakes
+) -> None:
+    ended(env, "failed")
+    fakes.script(
+        "wtctl", "list", schema=False,
+        json=list_doc(
+            record("wt-throwaa4", "rd-zzzzzzzz") | {"state": {"a": 1}},
+            record("wt-throwaa5", "rd-zzzzzzzy") | {"state": ["active"]},
+            record(WT2, "rd-zzzzzzzx"),
+        ),
+    )  # fmt: skip
+    state_file(store, "prompts", "rd-aaaaaaaa.md")  # the sweep after the list still runs
+    report = global_run(store, cleaner)
+    assert WT2 in report.unknown and len(report.swept) == 1
+
+
+@pytest.mark.parametrize("which", ["show", "remove"])
+def test_an_overflowing_answer_is_retried_not_decided(
+    env: Env, store: Store, cleaner: Cleanup, which: str
+) -> None:
+    ended(env, "failed")
+    over = res(-9, None, overflow=True)
+    stub = StubWtctl(
+        store,
+        on_show=(lambda wt: over) if which == "show" else None,
+        on_remove=(lambda wt: over) if which == "remove" else None,
+    )
+    cleaner.wtctl = stub  # type: ignore[assignment]
+    assert env.lease is not None
+    report = cleaner.run_pr(env.lease, env.pr)
+    assert report.failed == [WT1] and report.removed == []
+    assert rows(store) == {WT1: ("pending", 1)}
+    if which == "remove":
+        assert ("throwaway_remove_failed", f"{WT1}:overflow") in warnings(store)
+
+
+def test_a_remove_that_cannot_run_is_a_failure_that_is_retried(
+    env: Env, store: Store, cleaner: Cleanup
+) -> None:
+    ended(env, "failed")
+
+    def boom(_wt: str) -> Result:
+        raise GatewayError("wtctl is gone")
+
+    cleaner.wtctl = StubWtctl(store, on_remove=boom)  # type: ignore[assignment]
+    assert env.lease is not None
+    assert cleaner.run_pr(env.lease, env.pr).failed == [WT1]
+    assert rows(store) == {WT1: ("pending", 1)}
+    assert ("throwaway_remove_failed", f"{WT1}:gateway") in warnings(store)
+
+
+def test_a_throwaway_id_recorded_by_two_rounds_is_acted_on_for_one_only(
+    env: Env, store: Store, cleaner: Cleanup
+) -> None:
+    ended(env, "failed", WT1, FORK1)
+    ended(env, "failed", WT1, FORK2)
+    first = store.conn.execute("SELECT id FROM rounds ORDER BY ended_at, id LIMIT 1").fetchone()[0]
+    stub = StubWtctl(
+        store,
+        on_show=lambda wt: res(0, record(wt, first)),
+        on_remove=lambda wt: res(20, wt_error("in_use", "in_use")),
+    )
+    cleaner.wtctl = stub  # type: ignore[assignment]
+    assert env.lease is not None
+    report = cleaner.run_pr(env.lease, env.pr)
+    assert stub.of("show") == [WT1] and report.skipped == [WT1]  # the other round: never acted on
+    assert ("unknown_throwaway", WT1) in warnings(store)
+    assert store.conn.execute("SELECT round FROM throwaway_cleanups").fetchall() == [(first,)]
+    cleaner.run_pr(env.lease, env.pr)
+    assert stub.of("show") == [WT1, WT1]  # the owner is retried; the other is not selected
+
+
+def test_a_cap_of_twenty_unknown_throwaways_are_warned_per_pass(
+    env: Env, store: Store, cleaner: Cleanup, fakes: Fakes
+) -> None:
+    ended(env, "failed")
+    ids = [f"wt-uuuuuu{chr(97 + n // 26)}{chr(97 + n % 26)}" for n in range(25)]
+    fakes.script("wtctl", "list", json=list_doc(*[record(i, "rd-zzzzzzzz") for i in ids]))
+    report = global_run(store, cleaner)
+    assert len(report.unknown) == 25
+    assert [c for c, _ in warnings(store)].count("unknown_throwaway") == 20
+
+
+def test_a_tombstoned_record_in_the_list_is_not_unknown(
+    env: Env, store: Store, cleaner: Cleanup, fakes: Fakes
+) -> None:
+    ended(env, "failed")
+    fakes.script(
+        "wtctl", "list",
+        json=list_doc(
+            record(WT2, "rd-zzzzzzzz", state="removed", removed_at="2026-01-01T12:00:00Z"),
+            record("wt-throwaa4", "rd-zzzzzzzz", state="forgotten"),
+        ),
+    )  # fmt: skip
+    assert global_run(store, cleaner).unknown == []
+
+
+def test_an_open_prs_base_fork_is_kept_after_its_latest_round_ended(
+    env: Env, store: Store, cleaner: Cleanup
+) -> None:
+    rid = ended(env, "pending", wt=None)
+    switch(env, rid)
+    with store.transaction() as conn:
+        conn.execute("UPDATE rounds SET state = 'confirmed', ended_at = 1 WHERE id = ?", (rid,))
+    assert env.lease is not None
+    assert cleaner.run_pr(env.lease, env.pr).marked == []
+    assert states(env) == {FORK1: "base"}
+    assert store.conn.execute("SELECT base_agent FROM prs").fetchone()[0] == FORK1
+
+
+def test_cleanup_selects_by_round_state_until_records_exist(store: Store) -> None:
+    tables = {r[0] for r in store.conn.execute("SELECT name FROM sqlite_master")}
+    assert "records" not in tables, (
+        "TODO(#29): cleanup selects by round state; add the pushing-record guard or confirm"
+        " round state still implies record state"
+    )

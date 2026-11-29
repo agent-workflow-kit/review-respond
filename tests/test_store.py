@@ -226,6 +226,11 @@ def test_the_real_migrations_start_at_one_and_define_meta() -> None:
     assert SCHEMA_VERSION == len(MIGRATIONS) >= 1
 
 
+def test_the_schema_version_is_pinned_to_the_released_migrations() -> None:
+    # A new migration must change this number on purpose (and the upgrade tests with it).
+    assert SCHEMA_VERSION == 10
+
+
 def test_fresh_database_is_migrated_to_the_latest_version(sdir: Path) -> None:
     with Store.open(open_state_dir(sdir), write=True) as db:
         assert db.schema_version == SCHEMA_VERSION
@@ -1173,3 +1178,98 @@ def test_a_planted_fifo_as_the_job_log_is_refused_instead_of_blocking(tmp_path: 
         signal.alarm(0)
         signal.signal(signal.SIGALRM, old)
     assert caught.value.code == "state_unsafe"
+
+
+# ---- throwaway_cleanups (#26) -----------------------------------------------------------------
+
+RD1, RD2 = "rd-aaaaaaaa", "rd-bbbbbbbb"
+
+
+def cleanup_db() -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:")
+    migrate(conn, MIGRATIONS)
+    conn.execute("PRAGMA foreign_keys = ON")
+    for n, rid in enumerate((RD1, RD2), 1):
+        conn.execute(
+            "INSERT INTO prs (pr, digest, host, repo, number, host_state, head_sha, head_ref,"
+            " is_fork, base_ref, created_at, updated_at) VALUES (?, ?, 'h', 'h/o/r', ?, 'open',"
+            " 'a', 'f', 0, 'main', 't', 't')",
+            (f"p#{n}", f"d{n}", n),
+        )
+        conn.execute(
+            "INSERT INTO rounds (id, pr, number, state, trigger_kind, created_at)"
+            " VALUES (?, ?, 1, 'queued', 'check', 1)",
+            (rid, f"p#{n}"),
+        )
+    return conn
+
+
+def add_cleanup(
+    conn: sqlite3.Connection, wt: str = "wt-aaaaaaaa", state: str = "pending", role: str = "round"
+) -> None:
+    conn.execute(
+        "INSERT INTO throwaway_cleanups (throwaway_id, round, role, state, updated_at)"
+        " VALUES (?, ?, ?, ?, 1)",
+        (wt, RD1, role, state),
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("removed", "pending"),
+        ("removed", "skipped"),
+        ("skipped", "pending"),
+        ("skipped", "removed"),
+    ],
+)
+def test_a_finished_throwaway_cleanup_never_changes_state(old: str, new: str) -> None:
+    conn = cleanup_db()
+    add_cleanup(conn, state=old)
+    with pytest.raises(sqlite3.IntegrityError, match="never changes"):
+        conn.execute("UPDATE throwaway_cleanups SET state = ?", (new,))
+
+
+@pytest.mark.parametrize("new", ["removed", "skipped", "pending"])
+def test_a_pending_throwaway_cleanup_may_finish(new: str) -> None:
+    conn = cleanup_db()
+    add_cleanup(conn)
+    conn.execute("UPDATE throwaway_cleanups SET state = ?", (new,))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "round = 'rd-bbbbbbbb'",
+        "role = 'clean'",
+        "throwaway_id = 'wt-bbbbbbbb'",
+    ],
+)
+@pytest.mark.parametrize("state", ["pending", "removed"])
+def test_a_throwaway_cleanup_keeps_its_id_round_and_role(change: str, state: str) -> None:
+    conn = cleanup_db()
+    add_cleanup(conn, state=state)
+    with pytest.raises(sqlite3.IntegrityError, match="keeps its id, round and role"):
+        conn.execute(f"UPDATE throwaway_cleanups SET {change}")
+
+
+def test_a_throwaway_cleanup_role_is_round_or_clean() -> None:
+    conn = cleanup_db()
+    add_cleanup(conn, "wt-cccccccc", role="clean")
+    with pytest.raises(sqlite3.IntegrityError):
+        add_cleanup(conn, "wt-dddddddd", role="other")
+
+
+def test_deleting_a_round_deletes_its_throwaway_cleanups() -> None:
+    conn = cleanup_db()
+    add_cleanup(conn, "wt-aaaaaaaa", state="removed")
+    add_cleanup(conn, "wt-cccccccc")
+    conn.execute(
+        "INSERT INTO throwaway_cleanups (throwaway_id, round, role, state, updated_at)"
+        " VALUES ('wt-dddddddd', ?, 'round', 'pending', 1)",
+        (RD2,),
+    )
+    conn.execute("DELETE FROM rounds WHERE id = ?", (RD1,))
+    assert conn.execute("SELECT throwaway_id FROM throwaway_cleanups").fetchall() == [
+        ("wt-dddddddd",)
+    ]
