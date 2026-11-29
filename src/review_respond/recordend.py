@@ -13,10 +13,11 @@ the same pass; a failed cleanup never undoes the end (the next ``check`` retries
 steps 1 and 2 do) and ``incomplete`` lists the ``pushing`` and ``pushed`` records older than their
 ``pending_ttl``, which never expire and are never closed.
 
-Seams: TODO(#37): the ``post-attention`` hooks ``pending_expired`` (expired), ``pr_closed``
-(closed) and ``confirm_incomplete`` are queued in the end's own transaction through ``extra``
-(``end_record(extra=...)``, after the record end and the settle; an error rolls everything back);
-their outbox dedupe key makes each fire once.
+The ``post-attention`` hooks ``pending_expired`` (expired) and ``pr_closed`` (closed) are queued
+in the end's own transaction (``outbox.record_end_step``, after the record end and the settle; an
+error rolls everything back), once per record. ``note_moved`` queues ``remote_moved`` in its own
+transaction. ``confirm_incomplete`` has no stored marker: ``queue_incomplete`` queues it once per
+record (the outbox row is the marker).
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
+from . import outbox
 from .errors import FATAL_CODES, CliError
 from .pending import Record, get_record, has_records
 from .rounds import settle_pending
@@ -116,6 +118,7 @@ def end_record(
         # A pending record whose round is not pending is a corrupt state; the record still
         # ends (a stuck record would block the PR for good) and the log says so.
         round_moved = settle_pending(conn, rec.round, to, now=now)
+        outbox.record_end_step(conn, rec, to, now)
         if extra is not None:
             extra(conn, rec)
     after = get_record(store.conn, record_id)
@@ -141,7 +144,7 @@ def note_moved(lease: Lease, record_id: str, head_sha: str) -> bool:
     """``remote_moved`` of ``check``: store ``head_sha`` as the record's ``moved_head`` when the
     PR's head differs from the record's, from the last head noted and from every commit of ours
     (``commit_shas``), for a ``pending`` record that has a diff. True when it was stored: the
-    caller then raises ``post-attention`` ``remote_moved`` (TODO(#37)), once per new head."""
+    event ``post-attention`` ``remote_moved`` is queued in the same transaction (once per head)."""
     store = lease.store
     first = get_record(store.conn, record_id)
     if first is None:
@@ -157,10 +160,17 @@ def note_moved(lease: Lease, record_id: str, head_sha: str) -> bool:
             or head_sha in (rec.head_sha, rec.moved_head, *rec.commit_shas)
         ):
             return False
-        return cas_update(
+        stored = cas_update(
             conn, "records", "id", rec.id, rec.rev, {"moved_head": head_sha},
             where={"state": "pending"},
         )  # fmt: skip
+        if stored:
+            outbox.queue_attention(
+                conn, object_type="pending", object_id=rec.id, reason="remote_moved",
+                details={"pending_id": rec.id, "head_sha": head_sha},
+                now=float(store.clock.now().timestamp()),
+            )  # fmt: skip
+        return stored
 
 
 def _cleanup(cleanup: _Cleanup, lease: Lease, pr: str, log: Any) -> None:
@@ -177,3 +187,31 @@ def _cleanup(cleanup: _Cleanup, lease: Lease, pr: str, log: Any) -> None:
 def _warn(log: Any, pr: str, key: str) -> None:
     if log is not None:
         log.warning("end_cleanup_failed", key=key, pr=pr)
+
+
+def queue_incomplete(lease: Lease, record_id: str) -> bool:
+    """``post-attention`` ``confirm_incomplete`` for a ``pushing`` or ``pushed`` record past its
+    ``pending_ttl``: queued once per record (the dedupe key is the record id and the reason, with
+    no time component). True when this call queued it."""
+    store = lease.store
+    first = get_record(store.conn, record_id)
+    if first is None:
+        raise CliError("not_found", "no pending record matches")
+    if lease.key != pr_lease_key(pr_digest(first.pr)):
+        raise ValueError("the lease is not the record's PR lease")
+    with lease.transaction() as conn:
+        rec = get_record(conn, record_id)
+        if rec is None or rec.state not in ("pushing", "pushed"):
+            return False
+        return (
+            outbox.queue_attention(
+                conn,
+                object_type="pending",
+                object_id=rec.id,
+                reason="confirm_incomplete",
+                details={"pending_id": rec.id},
+                now=float(store.clock.now().timestamp()),
+                once=True,
+            )  # fmt: skip
+            is not None
+        )

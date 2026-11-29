@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from review_respond import labels, lineage
+from review_respond import store as store_mod
 from review_respond.errors import CliError
 from review_respond.store import Store, open_state_dir, pass_lease_key
 from tests.harness.adversarial import FORGED_AGENT_IDS
@@ -477,6 +478,31 @@ def test_three_failed_passes_report_teardown_refused_once(
     fork = lineage.get_fork(env.store.conn, FORK1)
     assert fork is not None and fork.state == "teardown_pending" and fork.failed_passes == 5
     assert fork.refused_at is not None
+    events = env.store.conn.execute(
+        "SELECT reason, object_id, json_extract(payload, '$.details.agent_id'), dedupe_key"
+        " FROM outbox WHERE reason = 'teardown_refused'"
+    ).fetchall()
+    assert [tuple(e) for e in events] == [
+        ("teardown_refused", env.pr, FORK1, f"{store_mod.pr_digest(env.pr)}.teardown_refused.0")
+    ]
+
+
+def test_a_lost_cas_queues_no_teardown_refused(
+    env: Env, gateway: Any, fakes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending_teardown(env, FORK1)
+    with env.store.transaction() as conn:
+        conn.execute("UPDATE forks SET failed_passes = 2")
+    monkeypatch.setattr(lineage, "cas_update", lambda *a, **k: False)
+    script_teardown(fakes, FORK1, 12)
+    done = lineage.teardown_pass(pass_lease(env), spawn(gateway))
+    assert [d.refused for d in done] == [False]
+    assert (
+        env.store.conn.execute(
+            "SELECT count(*) FROM outbox WHERE reason = 'teardown_refused'"
+        ).fetchone()[0]
+        == 0
+    )
 
 
 def test_exit_0_is_the_answer_whatever_the_body_says(env: Env, gateway: Any, fakes: Any) -> None:

@@ -1,0 +1,22 @@
+{
+  "dedupe_key": "rp-abcdefgh.remote_moved.0",
+  "details": {
+    "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "pending_id": "rp-abcdefgh"
+  },
+  "event_id": "ev-aaaaaaaaaaaaaaaa",
+  "hook": "post-attention",
+  "labels": [
+    "pr=git.example.test/org/repo#7",
+    "repo=h/org/repo",
+    "round=rd-abcdefgh",
+    "pending=rp-abcdefgh"
+  ],
+  "object_id": "rp-abcdefgh",
+  "object_type": "pending",
+  "reads_third_party": true,
+  "reason": "remote_moved",
+  "repo": "h/org/repo",
+  "tainted": true,
+  "tool": "review-respond"
+}

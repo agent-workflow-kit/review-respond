@@ -87,8 +87,11 @@ def test_every_command_of_the_interface_is_in_the_readme_command_lists() -> None
     assert listed == ALL_COMMANDS, "list every command in a README Commands block"
 
 
-def test_hooks_are_marked_planned_until_a_hook_runs() -> None:
-    assert "planned" in _section(README, "Hooks")
+def test_the_hooks_section_names_every_hook() -> None:
+    section = _section(README, "Hooks")
+    for name in ("pre-round", "pre-push", "post-pending", "post-attention", "post-confirm"):
+        assert f"`{name}`" in section
+    assert "planned" not in section
 
 
 def test_the_config_snippet_loads_with_the_real_loader(tmp_path: Path) -> None:

@@ -24,12 +24,15 @@ failure is the caller's job (see the exit-code mapping in docs/interface.md).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import selectors
 import signal
 import subprocess
+import sys
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -45,6 +48,68 @@ VERSION_OUTPUT_CAP = 64 * 1024  # bytes read per stream of a ``--version`` probe
 _TERM_GRACE = 2.0  # how long a group gets to exit after SIGTERM
 _KILL_WAIT = 2.0  # how long to wait for the pipes after SIGKILL (a member may have escaped)
 
+
+HOOK_OUTPUT_CAP = 64 * 1024  # bytes kept per stream of a hook
+_SH = "/bin/sh"
+# The watchdog of an async hook: it runs the command in a group of its own and signals exactly that
+# group when the timeout passes. The leader is never reaped (``WNOWAIT``) until the group has been
+# stopped, so its pid, the group id, cannot be reused while a signal may still be sent. It lives
+# until the deadline even when the leader ended early (members that outlive it are stopped then),
+# always ends with SIGKILL to the group, and exits with the command's status (124 on a timeout).
+# Without ``os.waitid`` (CPython on macOS) the leader cannot be awaited unreaped, so a safe mode
+# runs instead: only the leader is bounded. A leader that ended early is reaped and no group is
+# signalled (its id may be reused); on a timeout the group gets SIGTERM, and SIGKILL only if the
+# leader (still unreaped, so the id is still ours) outlives the 2 s grace.
+_HOOK_WATCHDOG = (
+    "import os, signal, subprocess, sys, time\n"
+    "limit, cmd = float(sys.argv[1]), sys.argv[2]\n"
+    "deadline = time.monotonic() + limit\n"
+    "p = subprocess.Popen(['/bin/sh', '-c', cmd], start_new_session=True)\n"
+    "def code_of(code):\n"
+    "    return code if code >= 0 else 128 - code\n"
+    "if not hasattr(os, 'waitid'):\n"
+    "    while time.monotonic() < deadline:\n"
+    "        if p.poll() is not None:\n"
+    "            sys.exit(code_of(p.returncode))\n"
+    "        time.sleep(0.02)\n"
+    "    try:\n"
+    "        os.killpg(p.pid, signal.SIGTERM)\n"
+    "    except ProcessLookupError:\n"
+    "        pass\n"
+    "    try:\n"
+    "        p.wait(timeout=2.0)\n"
+    "    except subprocess.TimeoutExpired:\n"
+    "        try:\n"
+    "            os.killpg(p.pid, signal.SIGKILL)\n"
+    "        except ProcessLookupError:\n"
+    "            pass\n"
+    "        p.wait()\n"
+    "    sys.exit(124)\n"
+    "def ended(until):\n"
+    "    while True:\n"
+    "        if os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None:\n"
+    "            return True\n"
+    "        if time.monotonic() >= until:\n"
+    "            return False\n"
+    "        time.sleep(0.02)\n"
+    "timed_out = not ended(deadline)\n"
+    "if timed_out:\n"
+    "    try:\n"
+    "        os.killpg(p.pid, signal.SIGTERM)\n"
+    "    except ProcessLookupError:\n"
+    "        pass\n"
+    "    ended(time.monotonic() + 2.0)\n"
+    "else:\n"
+    "    time.sleep(max(0.0, deadline - time.monotonic()))\n"
+    "try:\n"
+    "    os.killpg(p.pid, signal.SIGKILL)\n"
+    "except ProcessLookupError:\n"
+    "    pass\n"
+    "code = p.wait()\n"
+    "if timed_out:\n"
+    "    code = 124\n"
+    "sys.exit(code_of(code))\n"
+)
 
 # Detached children this process started and has not seen end (``Gateway.start_detached``).
 _DETACHED: list[subprocess.Popen[bytes]] = []
@@ -198,7 +263,8 @@ class Gateway:
 
         With ``max_output`` each output stream is read incrementally and at most that many bytes
         are kept: a stream that passes it stops the whole process group (``Result.overflow``).
-        It needs ``stdin=None``.
+        ``stdin`` is written without blocking, so a program that never reads it cannot stall the
+        call past its timeout.
 
         Everything is validated before a process starts (``GatewayError``); a refusal by the
         operating system is a ``SpawnError``. Once started, the whole process group is stopped
@@ -206,8 +272,8 @@ class Gateway:
         in ``on_spawn``).
         """
         tokens = self._validate(argv, stdin, cwd, env)
-        if max_output is not None and (stdin is not None or max_output < 1):
-            raise GatewayError("max_output needs a positive size and no stdin")
+        if max_output is not None and max_output < 1:
+            raise GatewayError("max_output needs a positive size")
         limit = self._timeout(timeout)
         child_env = dict(self.env if env is None else env)
         data = stdin.encode("utf-8", "surrogateescape") if stdin is not None else None
@@ -230,7 +296,7 @@ class Gateway:
             if self._on_spawn is not None:
                 self._on_spawn(proc.pid)
             if max_output is not None:
-                out, err, timed_out, overflow = self._read_bounded(proc, limit, max_output)
+                out, err, timed_out, overflow = self._read_bounded(proc, limit, max_output, data)
             else:
                 try:
                     out, err = proc.communicate(data, timeout=limit)
@@ -244,6 +310,66 @@ class Gateway:
                 self._stop_group(proc)
             raise
         return self._result(tokens, proc.returncode, out, err, timed_out, overflow)
+
+    @staticmethod
+    def _hook_command(cmd: str) -> str:
+        if not isinstance(cmd, str) or not cmd.strip():  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise GatewayError("a hook command is a non-blank string")
+        _check_text(cmd, "hook command")
+        return " " + cmd if cmd.startswith("-") else cmd  # `sh -c -x` would read an option
+
+    def run_hook(self, cmd: str, payload: str, *, env: Mapping[str, str], timeout: float) -> Result:
+        """Run a configured hook command: ``/bin/sh -c <cmd>`` (no template substitution) in its
+        own process group, the payload on stdin, the given environment only, both output streams
+        capped at ``HOOK_OUTPUT_CAP`` (a flood stops the group, ``Result.overflow``) and a timeout
+        that stops the group (``Result.timed_out``). The command comes from the config; nothing
+        untrusted is ever in it."""
+        return self.run(
+            [_SH, "-c", self._hook_command(cmd)],
+            stdin=payload,
+            timeout=timeout,
+            env=env,
+            max_output=HOOK_OUTPUT_CAP,
+        )
+
+    def start_hook_detached(
+        self, cmd: str, payload: str, *, env: Mapping[str, str], timeout: float
+    ) -> int:
+        """Start an ``async`` hook without waiting for it and return the pid of its watchdog (a
+        session leader of its own). The payload is the command's stdin (an unlinked private file);
+        output goes to ``/dev/null``. The watchdog stops the command's own group when ``timeout``
+        passes; nothing is ever signalled by name."""
+        command = self._hook_command(cmd)
+        _check_text(payload, "hook payload", stdin=True)
+        if not 0 < timeout < float("inf"):
+            raise GatewayError("timeout must be positive")
+        argv = [sys.executable, "-I", "-c", _HOOK_WATCHDOG, repr(float(timeout)), command]
+        tokens = self._validate(argv, None, None, env)
+        for old in [p for p in _DETACHED if p.poll() is not None]:
+            _DETACHED.remove(old)
+        try:
+            with (
+                tempfile.TemporaryFile() as stdin_file,
+                open(os.devnull, "wb") as sink,  # noqa: PTH123
+            ):
+                stdin_file.write(payload.encode("utf-8", "surrogateescape"))
+                stdin_file.flush()
+                stdin_file.seek(0)
+                proc = subprocess.Popen(
+                    tokens,
+                    stdin=stdin_file,
+                    stdout=sink,
+                    stderr=sink,
+                    env=dict(env),
+                    start_new_session=True,
+                    close_fds=True,
+                )
+        except (OSError, ValueError) as exc:
+            raise SpawnError(f"cannot start a hook: {exc}") from exc
+        _DETACHED.append(proc)
+        if self._on_spawn is not None:
+            self._on_spawn(proc.pid)
+        return proc.pid
 
     def start_detached(
         self,
@@ -286,7 +412,11 @@ class Gateway:
         return proc.pid
 
     def _read_bounded(
-        self, proc: subprocess.Popen[bytes], limit: float | None, cap: int
+        self,
+        proc: subprocess.Popen[bytes],
+        limit: float | None,
+        cap: int,
+        data: bytes | None = None,
     ) -> tuple[bytes, bytes, bool, bool]:
         """Read both pipes in chunks, keeping at most ``cap`` bytes of each.
 
@@ -299,6 +429,13 @@ class Gateway:
         assert proc.stdout is not None and proc.stderr is not None
         sel.register(proc.stdout, selectors.EVENT_READ, "out")
         sel.register(proc.stderr, selectors.EVENT_READ, "err")
+        pending_in = memoryview(data) if data else None
+        if proc.stdin is not None:
+            if pending_in is None:
+                proc.stdin.close()
+            else:
+                os.set_blocking(proc.stdin.fileno(), False)
+                sel.register(proc.stdin, selectors.EVENT_WRITE, "in")
         timed_out = overflow = False
         try:
             while sel.get_map() and not (timed_out or overflow):
@@ -307,6 +444,19 @@ class Gateway:
                     timed_out = True
                     break
                 for key, _ in sel.select(wait):
+                    if key.data == "in":
+                        assert proc.stdin is not None and pending_in is not None
+                        try:
+                            sent = os.write(proc.stdin.fileno(), pending_in[:4096])
+                            pending_in = pending_in[sent:]
+                        except BlockingIOError:
+                            continue
+                        except BrokenPipeError:  # the program does not read its stdin
+                            pending_in = pending_in[:0]
+                        if not pending_in:
+                            sel.unregister(proc.stdin)
+                            proc.stdin.close()
+                        continue
                     chunk = os.read(key.fd, 65536)
                     if not chunk:
                         sel.unregister(key.fileobj)
@@ -327,8 +477,10 @@ class Gateway:
                 self._stop_bounded(proc, graceful=timed_out and not overflow)
         finally:
             sel.close()
-            for pipe in (proc.stdout, proc.stderr):
-                pipe.close()
+            for pipe in (proc.stdout, proc.stderr, proc.stdin):
+                if pipe is not None and not pipe.closed:
+                    with contextlib.suppress(OSError):
+                        pipe.close()
         return bytes(streams["out"]), bytes(streams["err"]), timed_out, overflow
 
     def _timeout(self, timeout: Timeout) -> float | None:

@@ -24,8 +24,8 @@ Seams owned by later issues:
 - ``confirm`` calls ``switch_base`` in the transaction that records ``pushed`` (a late-landed
   push found by step 2, ``confirm._record_landed``; TODO(#34): the push itself) or ``done``
   (``recordcmd.finish_pushed``).
-- TODO(#37): ``post-attention`` ``teardown_refused`` fires when ``teardown_pass`` reports
-  ``refused``.
+- ``teardown_pass`` queues ``post-attention`` ``teardown_refused`` in the transaction that sets
+  ``refused_at`` (once per fork).
 - TODO(#23), TODO(#24): the job forks ``Base.agent_id`` (or launches fresh for ``Base.kind ==
   "fresh"``) and finalizes through the ``round=`` label, accepting only candidates ``is_recorded``
   says are ours or the documented ``forked_from``/``cwd`` match.
@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
-from . import labels
+from . import labels, outbox
 from .config import Config
 from .errors import CliError
 from .gateway import AgentSpawn, Result, Wtctl
@@ -289,8 +289,13 @@ def teardown_pass(lease: Lease, spawn: AgentSpawn) -> list[Teardown]:
             refused = passes >= TEARDOWN_REFUSED_AFTER and current.refused_at is None
             if refused:
                 changes["refused_at"] = now
-            cas_update(conn, "forks", "agent_id", current.agent_id, current.rev, changes)
-            done.append(Teardown(fork.agent_id, fork.pr, "retry", refused))
+            swapped = cas_update(conn, "forks", "agent_id", current.agent_id, current.rev, changes)
+            if refused and swapped:
+                outbox.queue_attention(
+                    conn, object_type="pr", object_id=fork.pr, reason="teardown_refused",
+                    details={"agent_id": fork.agent_id}, now=now,
+                )  # fmt: skip
+            done.append(Teardown(fork.agent_id, fork.pr, "retry", refused and swapped))
     return done
 
 

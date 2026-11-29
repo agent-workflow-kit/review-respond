@@ -18,20 +18,24 @@ Seams owned by later issues; the command stops, with exit 1 ``internal``, at the
 TODO(#33): the commit message procedure (the prompt shows the stored message as it is) and the
 commit; TODO(#34): ``commit_shas``, the push, ``resume_pushing`` and per-host credentials;
 TODO(#35): the Replies loop (a late-landed push of step 2 and a record in ``pushed`` stop there);
-TODO(#37): the ``pre-push`` hooks, the ``post-attention`` hook ``remote_moved`` and the audit of
-``push``. ``confirm`` runs no finalizer: a record exists only for a round that is ``pending``, so
+TODO(#34): the audit of ``push`` carries the record's ``decision_ids`` (the ``pre-push`` hooks'
+``decision_id`` values, stored on the record). The ``pre-push`` hooks run at step 3 (a veto exits
+11, an escalation exits 13 and leaves the record ``pending`` unless ``--override-escalation``;
+either is audited as a ``confirm`` decision); ``remote_moved`` is queued by ``note_moved``.
+``confirm`` runs no finalizer: a record exists only for a round that is ``pending``, so
 there is no ``running`` round to finalize.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from dataclasses import dataclass
 from typing import Any, Final
 
-from . import deps, lineage
+from . import deps, lineage, outbox
 from .actor import is_automatic, stdin_is_tty
 from .audit import AuditLog
 from .cleanup import Cleanup
@@ -46,6 +50,7 @@ from .confirmlive import (
 from .detect import CommentRead, PrFacts, read_pr_comments, read_pr_facts
 from .errors import CliError
 from .gateway import Gateway
+from .hooks import HookRunner
 from .output import PROG, Context, Outcome, sanitize_line, warn
 from .pending import Record, get_record, read_text, resolve_record_id
 from .recordend import end_record, note_moved
@@ -89,14 +94,24 @@ def _audit_refusal(ctx: Context, record: Record, error: CliError) -> None:
     """One human-decision record for a refusal or a decline (like ``reject``). ``--dry-run``
     writes neither audit nor log."""
     audit: AuditLog | None = ctx.audit
-    if ctx.dry_run or audit is None or error.code not in ("refused", "confirmation_required"):
+    hook_stop = error.code in ("vetoed", "escalated")
+    if (
+        ctx.dry_run
+        or audit is None
+        or not (hook_stop or error.code in ("refused", "confirmation_required"))
+    ):
         return
-    result: dict[str, object] = {"status": "refused", "exit_code": error.exit_code}
+    result: dict[str, object] = {
+        "status": error.code if hook_stop else "refused",
+        "exit_code": error.exit_code,
+    }
     if error.reason is not None:
         result["reason"] = error.reason
+    found = (error.details or {}).get("decision_ids")
     audit.decision(
-        "confirm", record.pr, result, inputs={"pending_id": record.id, "round": record.round}
-    )
+        "confirm", record.pr, result, inputs={"pending_id": record.id, "round": record.round},
+        decision_ids=[str(i) for i in found] if isinstance(found, list) else (),  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
+    )  # fmt: skip
 
 
 def _gateway(ctx: Context) -> Gateway:
@@ -262,7 +277,7 @@ def _locked(
             if not _ask(render_record(record, text).human):
                 raise CliError("confirmation_required", "declined: nothing was changed")
         live = _live_reads(ctx, lease, gateway, state.path, record, dry_run=False, cleaner=cleaner)
-        # step 3. TODO(#37): the pre-push hooks run here (--override-escalation counts)
+        _pre_push(ctx, lease, gateway, record)  # step 3
         if live.landed is not None:
             # TODO(#35): continue at Replies
             raise CliError("internal", f"the push landed; replies need {NEXT_ISSUES}")
@@ -280,6 +295,35 @@ def _locked(
     except CliError as error:
         _audit_refusal(ctx, record, error)
         raise
+
+
+def _pre_push(ctx: Context, lease: Lease, gateway: Gateway, record: Record) -> None:
+    """Step 3: the ``pre-push`` hooks for every record. A veto or an escalation ends the command
+    with the record unchanged; the ``decision_id`` values of hooks that let it through are stored
+    on the record."""
+    settings = ctx.settings
+    assert settings is not None
+    runner = HookRunner(gateway, settings, os.environ, log=ctx.log)
+    current = get_record(lease.store.conn, record.id) or record
+    verdict = runner.run_pre(
+        "pre-push",
+        outbox.pre_push_payload(lease.store.conn, current),
+        override_escalation=ctx.override_escalation,
+    )
+    error = verdict.error()
+    if error is not None:
+        raise error
+    if verdict.escalated and ctx.log is not None:
+        ctx.log.warning("escalation_overridden", pr=record.pr, key=record.id)
+    if verdict.decision_ids:
+        with lease.transaction() as conn:
+            fresh = get_record(conn, record.id)
+            if fresh is not None and fresh.state == "pending":
+                cas_update(
+                    conn, "records", "id", fresh.id, fresh.rev,
+                    {"decision_ids": json.dumps(list(verdict.decision_ids))},
+                    where={"state": "pending"},
+                )  # fmt: skip
 
 
 def _default_config() -> Any:
@@ -333,7 +377,7 @@ def _live_reads(
             landed_sha = landed(gateway, record, facts.head_sha) if record.commit_shas else None
             if landed_sha is None:
                 if not dry_run and lease is not None:
-                    note_moved(lease, record.id, facts.head_sha)  # TODO(#37): post-attention
+                    note_moved(lease, record.id, facts.head_sha)  # queues post-attention
                 raise CliError(
                     "refused", "the PR head moved since the round", reason="remote_moved",
                     details={"head_sha": facts.head_sha},

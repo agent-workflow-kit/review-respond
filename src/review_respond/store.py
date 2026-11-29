@@ -419,6 +419,44 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
                  OR (OLD.redone_at IS NOT NULL AND NEW.redone_at IS NOT OLD.redone_at))
         BEGIN SELECT RAISE(ABORT, 'a record that ended keeps its content'); END""",
     ),
+    (
+        # The hook outbox (#37): the post hooks are delivered at least once, in order per object
+        # (`seq` is the order), with a stable `event_id` and `dedupe_key`. A row is queued in the
+        # transaction that creates its cause and its payload (ids, enums and counts, never text) is
+        # fixed then, so a redelivery after a crash sends the same document. `reason` is the
+        # `post-attention` reason (null for the other hooks). `delivered_at` is set once; a failed
+        # delivery counts an attempt and sets `next_attempt_at` (backoff). Times are epoch seconds.
+        f"""CREATE TABLE outbox (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id TEXT NOT NULL UNIQUE CHECK (length(event_id) = 19
+                AND event_id GLOB 'ev-{"[a-z2-7]" * 16}'),
+            hook TEXT NOT NULL CHECK (hook IN ('post-pending', 'post-attention', 'post-confirm')),
+            object_type TEXT NOT NULL CHECK (object_type IN ('round', 'pending', 'pr')),
+            object_id TEXT NOT NULL,
+            reason TEXT,
+            dedupe_key TEXT NOT NULL UNIQUE,
+            payload TEXT NOT NULL CHECK (json_valid(payload)),
+            created_at REAL NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+            last_attempt_at REAL,
+            next_attempt_at REAL NOT NULL DEFAULT 0,
+            delivered_at REAL,
+            CHECK ((hook = 'post-attention') = (reason IS NOT NULL))
+        )""",
+        "CREATE INDEX outbox_open ON outbox (seq) WHERE delivered_at IS NULL",
+        "CREATE INDEX outbox_object ON outbox (object_id, reason)",
+        """CREATE TRIGGER outbox_is_append_only BEFORE UPDATE ON outbox
+        WHEN NEW.seq != OLD.seq OR NEW.event_id != OLD.event_id OR NEW.hook != OLD.hook
+            OR NEW.object_type != OLD.object_type OR NEW.object_id != OLD.object_id
+            OR NEW.reason IS NOT OLD.reason OR NEW.dedupe_key != OLD.dedupe_key
+            OR NEW.payload != OLD.payload OR NEW.created_at != OLD.created_at
+            OR (OLD.delivered_at IS NOT NULL AND NEW.delivered_at IS NOT OLD.delivered_at)
+        BEGIN SELECT RAISE(ABORT, 'an outbox row keeps its identity and payload'); END""",
+        # The decision ids a hook printed (`decision_id` on stdout), kept with the round that
+        # started after a `pre-round` hook and the record a `pre-push` hook let through.
+        "ALTER TABLE rounds ADD COLUMN decision_ids TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE records ADD COLUMN decision_ids TEXT NOT NULL DEFAULT '[]'",
+    ),
 )
 SCHEMA_VERSION: int = len(MIGRATIONS)
 

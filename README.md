@@ -235,7 +235,12 @@ Linux and WSL are supported (WSL1 has no sandbox). macOS is checked by hand: the
 
 ## Hooks
 
-`pre-round`, `pre-push`, `post-pending`, `post-attention`, `post-confirm`: **planned**. The config accepts the `hooks` keys now, but no hook runs in this version. Payloads will carry ids, shas, counts and enums, never comment or diff text.
+Configure commands under `hooks.<name>` (see `config.example.yaml`); each runs as `sh -c <cmd>` in its own process group with a timeout (30 s by default, at most 600 s), gets a JSON payload on stdin (ids, shas, counts and enums, never comment, reply or diff text) and `REVIEW_RESPOND_HOOK`, `REVIEW_RESPOND_ID` and `REVIEW_RESPOND_OBJECT_TYPE` in its environment.
+
+- `pre-round` (before a round is created, in `check` and `respond`) and `pre-push` (in `confirm`, before the commit and push): exit 0 continues, exit 13 escalates (the command exits 13; a human reruns with `--override-escalation`), any other exit or a timeout vetoes (exit 11).
+- `post-pending`, `post-attention` and `post-confirm` cannot veto. They are queued in the transaction of their cause and delivered at least once by the next `check`, in order per object; deduplicate by `event_id` or `dedupe_key`.
+
+Schemas are in `schemas/hooks/`; the details are in [docs/interface.md](docs/interface.md#hooks).
 
 ## Documentation
 
