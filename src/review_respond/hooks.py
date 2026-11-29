@@ -150,7 +150,15 @@ class HookRunner:
         self._tokens = {c.token_env for c in settings.hosts.values() if c.token_env}
 
     def commands(self, hook: str) -> list[HookCmd]:
-        return list(getattr(self.settings.hooks, hook.replace("-", "_")))
+        hooks = self.settings.hooks
+        by_name = {
+            "pre-round": hooks.pre_round,
+            "pre-push": hooks.pre_push,
+            "post-pending": hooks.post_pending,
+            "post-attention": hooks.post_attention,
+            "post-confirm": hooks.post_confirm,
+        }
+        return list(by_name[hook])
 
     # -- one command ------------------------------------------------------------------------
 
