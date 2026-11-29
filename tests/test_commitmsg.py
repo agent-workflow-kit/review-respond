@@ -11,6 +11,7 @@ from review_respond.commitmsg import (
     MAX_BODY_BYTES,
     MAX_SUBJECT_CHARS,
     fill_trailer,
+    removed_line_count,
     sanitize_message,
 )
 
@@ -55,6 +56,10 @@ def clean(raw: str, trailer: str = TRAILER) -> str:
         "[skip]",
         "NO_CI",
         "run no_ci please",
+        "ＮＯ＿ＣＩ",  # fullwidth NO_CI
+        "［ｓｋｉｐ　ｃｉ］",  # fullwidth brackets and letters
+        "［ＣＩ］",
+        "https：／／x.test",  # fullwidth colon and slashes
     ],
 )
 def test_a_line_each_dropping_rule_matches_is_dropped_and_counted(line: str) -> None:
@@ -186,6 +191,32 @@ def test_leading_fixup_squash_and_amend_markers_are_stripped(raw: str, subject: 
     assert sanitize_message(raw, TRAILER).subject == subject
 
 
+@pytest.mark.parametrize(
+    ("raw", "subject"),
+    [
+        ("#x\nfixup! y\n\nbody", "y"),
+        ("[skip ci] a\nsquash! y", "y"),
+        ("http://a\nsquash! y", "y"),
+        ("fixup!\nfixup! y", "y"),
+        ("  fixup! x", "x"),
+        ("\tamend!   x", "x"),
+        ("   Plain subject", "Plain subject"),
+        ("#x\n   fixup! squash! y", "y"),
+        ("fixup!\n#x\nfixup! y", "y"),
+        ("#x\nfixup! # y\nz", "z"),  # the exposed line is judged by the rules again
+        ("#x\nfixup! fix: y", DEFAULT_SUBJECT),  # and by the last-paragraph rule
+    ],
+)
+def test_a_marker_on_the_line_that_becomes_the_subject_is_stripped_and_the_output_is_stable(
+    raw: str, subject: str
+) -> None:
+    got = sanitize_message(raw, TRAILER)
+    assert got.subject == subject
+    again = sanitize_message(got.text, TRAILER)
+    assert again.text == got.text  # idempotent
+    assert again.removed == (TRAILER,)  # only the old trailer paragraph, replaced by the same
+
+
 def test_a_marker_that_hides_a_dropped_line_is_still_dropped() -> None:
     got = sanitize_message("fixup! # note\nReal subject", TRAILER)
     assert got.subject == "Real subject" and got.removed == ("fixup! # note",)
@@ -201,6 +232,15 @@ def test_the_subject_is_cut_at_72_characters() -> None:
 def test_a_subject_cut_never_ends_in_whitespace() -> None:
     got = sanitize_message("a" * 71 + "   tail", TRAILER)
     assert got.subject == "a" * 71
+
+
+def test_a_subject_cut_never_splits_a_marker() -> None:
+    marker = "<U+0000>"
+    got = sanitize_message("x" * 70 + "\x00tail", TRAILER)
+    assert got.subject == "x" * 70  # the marker would have been cut after 2 characters
+    whole = sanitize_message("x" * 64 + "\x00tail", TRAILER)
+    assert whole.subject == "x" * 64 + marker  # exactly 72 characters, kept whole
+    assert sanitize_message("x" * 65 + "\x00tail", TRAILER).subject == "x" * 65
 
 
 def test_the_lines_after_the_subject_become_the_body_after_a_blank_line() -> None:
@@ -221,7 +261,26 @@ def test_the_body_is_at_most_4_kib() -> None:
     got = sanitize_message("Subject\n\n" + "\n".join(lines), TRAILER)
     assert len(got.body.encode("utf-8")) <= MAX_BODY_BYTES
     assert got.body.startswith("line 0000")
-    assert got.removed_count == 0
+    assert got.removed_count == 400 - len(got.body.split("\n"))  # the cut lines are counted
+
+
+def test_lines_cut_by_the_body_limit_are_removed_lines_and_counted() -> None:
+    lines = [f"line {i:04d} " + "x" * 40 for i in range(400)]
+    raw = "Subject\n\n" + "\n".join(lines)
+    got = sanitize_message(raw, TRAILER)
+    kept = len(got.body.split("\n"))
+    assert 0 < kept < 400
+    assert got.removed == tuple(lines[kept:])
+    assert got.removed_count == 400 - kept
+    assert removed_line_count(raw) == got.removed_count
+
+
+def test_a_cut_line_and_a_dropped_line_are_both_counted() -> None:
+    lines = [f"line {i:04d} " + "x" * 40 for i in range(400)]
+    raw = "Subject\n\nFixes #1\n" + "\n".join(lines)
+    got = sanitize_message(raw, TRAILER)
+    assert got.removed[0] == "Fixes #1"
+    assert got.removed_count == 1 + 400 - len(got.body.split("\n"))
 
 
 def test_a_cut_body_still_ends_with_the_trailer_and_no_trailer_like_last_paragraph() -> None:
@@ -273,6 +332,12 @@ def test_the_trailer_is_filled_with_the_name() -> None:
 
 def test_a_name_with_a_marker_like_text_is_not_expanded_twice() -> None:
     assert fill_trailer("x <me.name>", "<me.name>") == "x <me.name>"
+
+
+def test_a_multi_line_trailer_is_one_line_not_marker_text() -> None:
+    got = sanitize_message("Subject\n\nBody.", "Assisted-by: a\nb\r\nc\u2028d")
+    assert got.trailer == "Assisted-by: a b c d"
+    assert "<U+" not in got.trailer
 
 
 # ---- hostile text ------------------------------------------------------------------------

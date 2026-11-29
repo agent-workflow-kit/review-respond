@@ -437,7 +437,8 @@ def test_the_identity_is_set_for_every_author_and_committer_key(
 @pytest.mark.parametrize(
     "identity",
     [("", "a@b"), ("a", ""), ("a\nb", "a@b"), ("a", "a@b\n"), ("<a>", "a@b"), ("a", "a>b"),
-     ("-x", "a@b"), ("a", "-x@b")],
+     ("-x", "a@b"), ("a", "-x@b"), (".", "a@b"), (",", "a@b"), (" ;'\" ", "a@b"), ("a", "."),
+     ("a", " ,. "), ("a" * 1025, "a@b"), ("a", "a" * 1025)],
 )  # fmt: skip
 def test_a_bad_identity_is_refused(world: World, checkout: Path, identity: tuple[str, str]) -> None:
     with pytest.raises(HardenedGitError):

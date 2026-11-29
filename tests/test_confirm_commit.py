@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from review_respond import confirm as confirm_mod
+from review_respond.cleanup import Cleanup
 from review_respond.commitmsg import sanitize_message
 from review_respond.confirmcommit import commit_clean, parse_raw_modes
 from review_respond.confirmdiff import Rebuilt
@@ -221,7 +222,16 @@ def test_a_hostile_message_travels_in_a_file_only(rig: Rig) -> None:
 
 @pytest.mark.parametrize(
     "identity",
-    [("A<b", "a@e.test"), ("A", "a@e.test\n"), ("-A", "a@e.test"), ("", "a@e.test")],
+    [
+        ("A<b", "a@e.test"),
+        ("A", "a@e.test\n"),
+        ("-A", "a@e.test"),
+        ("", "a@e.test"),
+        (".", "a@e.test"),
+        (",", "a@e.test"),
+        ("A", "."),
+        ("A" * 1025, "a@e.test"),
+    ],  # fmt: skip
 )
 def test_an_identity_hardened_git_refuses_is_identity_missing(
     rig: Rig, identity: tuple[str, str]
@@ -405,3 +415,73 @@ def test_the_prompt_shows_the_cleaned_message_and_the_removed_lines(
     assert TRAILER in shown and "removed" in shown and "Fixes #9" in shown
     assert "removed lines: 2" in shown
     del io, sys, monkeypatch, capsys, config, world
+
+
+def test_the_prompt_on_a_terminal_shows_the_cleaned_message_through_confirm(
+    world: World, capsys: pytest.CaptureFixture[str], seeded: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    import io
+    import sys
+
+    from tests.test_check import write_config
+
+    config = write_config(world, me={"name": "Ann", "accounts": {"git.example.test": "acct-me"}})
+    message = "Rename x\n\nFixes #9\nSigned-off-by: Evil <e@x.test>"
+    rid = arm(world, seeded, diff=False, message=message)
+    monkeypatch.setattr(confirm_mod, "stdin_is_tty", lambda: True)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("n\n"))
+    code, doc, err = confirm(capsys, rid, config, "--actor", "human:tester")
+    assert code == 13 and doc["error"]["code"] == "confirmation_required"
+    assert TRAILER in err  # the cleaned message, not the stored text
+    assert "removed lines: 2" in err
+    assert err.count("Signed-off-by: Evil") <= 1
+
+
+def test_a_rerun_after_the_kept_checkout_removes_the_leak_and_commits_again(
+    world: World, gateway: Gateway, capsys: pytest.CaptureFixture[str], seeded: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    from tests.test_check import write_config
+
+    cfg = write_config(
+        world, git={"user_name": "Cfg Name", "user_email": "cfg@example.test"},
+        me={"name": "Ann", "accounts": {"git.example.test": "acct-me"}},
+    )  # fmt: skip
+    r = make_rig(world, gateway, seeded)
+    url = make_remote(world)
+    real_rebuild, real_commit = confirm_mod.rebuild, confirm_mod.commit_clean
+
+    def rebuild_(**kw: Any) -> Rebuilt:
+        return real_rebuild(**{**kw, "gateway": r.gateway, "cleaner": Cleanup(r.h.store, r.wtctl)})  # type: ignore[arg-type]
+
+    def commit_(**kw: Any) -> str:  # the fake wtctl makes its own base commit (see ``prepare``)
+        head = git(world, kw["built"].clean_root, "rev-parse", "HEAD").strip()
+        return real_commit(**{**kw, "record": dataclasses.replace(kw["record"], head_sha=head)})
+
+    monkeypatch.setattr(confirm_mod, "rebuild", rebuild_)
+    monkeypatch.setattr(confirm_mod, "commit_clean", commit_)
+
+    def run_once() -> tuple[str, str]:
+        script_pr(world)
+        script_locate(world, url)
+        script_comments(world)
+        code, doc, _ = confirm(capsys, r.rid, cfg, *HUMAN)
+        assert code == 1 and "push (#34)" in doc["error"]["message"], doc
+        clean_id = r.rec().clean_throwaway_id
+        assert clean_id is not None
+        root = str(r.wtctl.clean_paths[clean_id])
+        return clean_id, root
+
+    first_id, first_root = run_once()
+    assert r.wtctl.removed_ids == []  # kept for the push (#34)
+    second_id, second_root = run_once()
+    assert r.wtctl.removed_ids == [first_id]  # the stale id was removed as a crash leak
+    assert second_id != first_id and r.rec().clean_throwaway_id == second_id
+    for root in (second_root,):
+        assert git(world, root, "log", "-1", "--format=%an <%ae>%n%s").splitlines() == [
+            "Cfg Name <cfg@example.test>",
+            "Rename x",
+        ]
+        assert git(world, root, "rev-list", "--parents", "-n1", "HEAD").split().__len__() == 2
+    del first_root

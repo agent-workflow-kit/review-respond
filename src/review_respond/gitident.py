@@ -6,7 +6,8 @@ followed), only the ``[user]`` section's ``name`` and ``email``. The files are t
 a regular file (a symlink to one is followed) owned by the current user, not world-writable
 (group-writable is common under a private-group umask) and at most 1 MiB; anything else is
 ignored, as is a file that does not parse (git itself would refuse it, so none of its values is
-trusted).
+trusted). A leading UTF-8 byte order mark is skipped, as git does; a key without ``=`` is an
+unset value that overrides an earlier one (git's last-wins gives it no value).
 
 No text of a repository or of an agent is read here.
 """
@@ -22,6 +23,10 @@ from typing import Any, Final
 from .errors import CliError
 
 MAX_CONFIG_BYTES: Final = 1024 * 1024
+MAX_IDENTITY_CHARS: Final = 1024
+# git trims these from both ends of a name and an email (its ``crud``): control characters, space
+# and ``. , : ; < > " ' \``; a value that is nothing else makes git refuse the commit.
+_CRUD: Final = "".join(chr(c) for c in range(33)) + ".,:;<>\"'\\"
 _SECTION: Final = re.compile(r"[A-Za-z0-9.-]+")
 _KEY: Final = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
 _ESCAPES: Final = {"n": "\n", "t": "\t", "b": "\b", '"': '"', "\\": "\\"}
@@ -32,17 +37,18 @@ class _Syntax(ValueError):
     pass
 
 
-def parse_git_config(text: str) -> dict[str, str] | None:
-    """``{"user.name": ..., "user.email": ...}`` (only keys the file sets, the last value wins),
-    or None when the file is not valid git configuration syntax."""
+def parse_git_config(text: str) -> dict[str, str | None] | None:
+    """``{"user.name": ..., "user.email": ...}`` (only keys the file sets, the last value wins; a
+    key without ``=`` is None), or None when the file is not valid git configuration syntax."""
     try:
         return _parse(text)
     except _Syntax:
         return None
 
 
-def _parse(text: str) -> dict[str, str]:
-    out: dict[str, str] = {}
+def _parse(text: str) -> dict[str, str | None]:
+    text = text.removeprefix("\ufeff")
+    out: dict[str, str | None] = {}
     section: str | None = None  # lower-cased name; "" inside a subsection; None before any
     i, n = 0, len(text)
     while i < n:
@@ -69,7 +75,7 @@ def _parse(text: str) -> dict[str, str]:
                 value, i = _value(text, i + 1)
             elif i < n and text[i] not in "\r\n#;":
                 raise _Syntax("junk after a key")
-            if value is not None and f"{section}.{key}" in _WANTED:
+            if f"{section}.{key}" in _WANTED:
                 out[f"{section}.{key}"] = value
     return out
 
@@ -158,7 +164,7 @@ def _value(text: str, i: int) -> tuple[str, int]:
 # ---- the files ----------------------------------------------------------------------------
 
 
-def _read_config(path: str, uid: int) -> dict[str, str]:
+def _read_config(path: str, uid: int) -> dict[str, str | None]:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError:
@@ -191,7 +197,7 @@ def _home(env: Mapping[str, str]) -> str | None:
     return home if home and os.path.isabs(home) else None
 
 
-def global_identity(env: Mapping[str, str], *, uid: int | None = None) -> dict[str, str]:
+def global_identity(env: Mapping[str, str], *, uid: int | None = None) -> dict[str, str | None]:
     """``user.name`` and ``user.email`` from ``$XDG_CONFIG_HOME/git/config`` (an absolute
     ``XDG_CONFIG_HOME``, else ``~/.config``) then ``~/.gitconfig``, which wins, key by key."""
     owner = os.geteuid() if uid is None else uid
@@ -204,7 +210,7 @@ def global_identity(env: Mapping[str, str], *, uid: int | None = None) -> dict[s
         paths.append(os.path.join(home, ".config", "git", "config"))
     if home is not None:
         paths.append(os.path.join(home, ".gitconfig"))
-    merged: dict[str, str] = {}
+    merged: dict[str, str | None] = {}
     for path in paths:
         merged.update(_read_config(path, owner))
     return merged
@@ -221,7 +227,8 @@ def resolve_identity(
 ) -> tuple[str, str]:
     """``(name, email)`` for the commit: ``git.user_name`` and ``git.user_email`` of the config,
     each falling back alone to the global git configuration. Neither found, or a value hardened
-    git would refuse (control character, ``<``, ``>``, a leading dash), is ``identity_missing``."""
+    git would refuse (control character, ``<``, ``>``, a leading dash, nothing left after git's
+    trimming, over 1024 characters), is ``identity_missing``."""
     name, email = _usable(git.user_name), _usable(git.user_email)
     if name is None or email is None:
         found = global_identity(env, uid=uid)
@@ -239,16 +246,24 @@ def resolve_identity(
     return name, email
 
 
+def value_problem(value: object) -> bool:
+    """True when hardened git would refuse this name or email: not text, blank or nothing left
+    after git trims its crud characters from both ends (git dies on such a name and commits an
+    empty email), longer than ``MAX_IDENTITY_CHARS``, a leading dash, a line break, NUL, ``<``,
+    ``>`` or another control character."""
+    return (
+        not isinstance(value, str)
+        or not value.strip(_CRUD)
+        or len(value) > MAX_IDENTITY_CHARS
+        or value.startswith("-")
+        or any(c in value for c in "\n\r\0<>")
+        or any(ord(c) < 32 or ord(c) == 127 for c in value)
+    )
+
+
 def identity_problem(name: str, email: str) -> str | None:
-    """Why hardened git would refuse this identity (blank, a control character, ``<``, ``>``, a
-    leading dash), or None."""
+    """Why hardened git would refuse this identity (:func:`value_problem`), or None."""
     for what, value in (("name", name), ("email", email)):
-        if (
-            not isinstance(value, str)
-            or not value.strip()
-            or value.startswith("-")
-            or any(c in value for c in "\n\r\0<>")
-            or any(ord(c) < 32 or ord(c) == 127 for c in value)
-        ):
+        if value_problem(value):
             return f"the commit identity {what} cannot be used by git"
     return None

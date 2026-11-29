@@ -10,10 +10,13 @@ Judgment calls (conservative readings of the closed procedure):
   ``＃`` or ``：``) count; the line itself is kept or dropped as it is.
 - ``[`` ... ``]`` holding ``skip`` or ``ci`` means those letters as a whole word (a neighbour
   that is a letter or digit makes it another word), so ``[skip_ci]`` and ``[skip-ci]`` match.
-- A leading ``fixup!``/``squash!``/``amend!`` is stripped from the first line before the drop
-  rules run, so a marker cannot hide a line the rules drop.
+- A leading ``fixup!``/``squash!``/``amend!`` (after leading spaces) is stripped from the first
+  line before the drop rules run, so a marker cannot hide a line the rules drop. A line that only
+  becomes the first one after other lines are dropped is stripped the same way, so the whole
+  procedure runs again on its own output until nothing changes (the output is a fixed point:
+  sanitizing it again gives it back).
 - The 4 KiB body limit is applied (at a line boundary) before the last-paragraph rule, so the
-  paragraph that rule inspects is the one that stays.
+  paragraph that rule inspects is the one that stays. The lines it cuts are removed lines.
 - The trailer-like rule is literal: a message of one paragraph is its own last paragraph, so
   ``fix: x`` loses its only line (``fix(scope): x`` is not trailer-like).
 """
@@ -38,6 +41,7 @@ _CI_WORD: Final = re.compile(r"(?<![^\W_])(?:skip|ci)(?![^\W_])")
 _BRACKET: Final = re.compile(r"\[([^\]]*)\]")
 _TRAILER_LIKE: Final = re.compile(r"\s*[A-Za-z][A-Za-z0-9-]*\s*:\s")
 _FIXUP: Final = re.compile(r"(?:fixup|squash|amend)!\s*", re.IGNORECASE)
+_MARKER: Final = re.compile(r"<U\+[0-9A-F]+>")
 
 
 @dataclass(frozen=True)
@@ -105,11 +109,12 @@ def _split(lines: list[str]) -> list[list[str]]:
     return out
 
 
-def _cut_body(paragraphs: list[list[str]]) -> list[list[str]]:
+def _cut_body(paragraphs: list[list[str]]) -> tuple[list[list[str]], list[str]]:
     """Keep the first line (the subject) and lines after it up to ``MAX_BODY_BYTES`` bytes of
-    body (blank separators counted), cutting at a line boundary."""
+    body (blank separators counted), cutting at a line boundary. Returns the kept paragraphs and
+    the (non-blank) lines cut."""
     if not paragraphs:
-        return paragraphs
+        return paragraphs, []
     flat: list[str | None] = []  # None is a blank separator
     for i, para in enumerate(paragraphs):
         if i:
@@ -117,9 +122,11 @@ def _cut_body(paragraphs: list[list[str]]) -> list[list[str]]:
         flat.extend(para)
     kept: list[str | None] = [flat[0]]
     size = 0
-    for item in flat[1:]:
+    cut: list[str] = []
+    for at, item in enumerate(flat[1:], start=1):
         size += len((item or "").encode("utf-8")) + 1
         if size > MAX_BODY_BYTES + 1:  # the newline after the last line is not body text
+            cut = [x for x in flat[at:] if x is not None]
             break
         kept.append(item)
     out: list[list[str]] = []
@@ -133,14 +140,30 @@ def _cut_body(paragraphs: list[list[str]]) -> list[list[str]]:
             current.append(item)
     if current:
         out.append(current)
-    return out
+    return out, cut
 
 
 def sanitize_message(raw: str, trailer: str) -> CleanedMessage:
     """The closed procedure. ``trailer`` is ``git.trailer`` with the name already filled
     (:func:`fill_trailer`); it is the last paragraph of the result, always."""
     text = sanitize(raw, newlines=True)
-    shown = [ln.rstrip() for ln in text.split("\n")]
+    lines = [ln.rstrip() for ln in text.split("\n")]
+    removed: list[str] = []
+    while True:  # a fixed point: a line exposed as the subject by a drop is judged again
+        out, dropped = _pass(lines)
+        removed += dropped
+        if out == lines:
+            break
+        lines = out
+    subject = lines[0] if lines else ""
+    body = "\n".join(lines[1:]).strip("\n")
+    subject = _cut_subject(subject).rstrip() or DEFAULT_SUBJECT
+    return CleanedMessage(subject, body, tuple(removed), _one_line(trailer))
+
+
+def _pass(shown: list[str]) -> tuple[list[str], list[str]]:
+    """One run of the rules over ``shown`` lines: the surviving lines (paragraphs joined by one
+    blank line) and the removed ones."""
     worked = _strip_fixup(shown)
     removed: list[str] = []
     kept: list[str] = []
@@ -149,7 +172,8 @@ def sanitize_message(raw: str, trailer: str) -> CleanedMessage:
             removed.append(original)  # shown as the agent wrote it (marker text only)
         else:
             kept.append(line)
-    paragraphs = _cut_body(_split(kept))
+    paragraphs, cut = _cut_body(_split(kept))
+    removed += cut
     while paragraphs:
         last = paragraphs[-1]
         if not any(_trailer_like(x) for x in last):
@@ -160,32 +184,52 @@ def sanitize_message(raw: str, trailer: str) -> CleanedMessage:
             paragraphs[-1] = rest
         else:
             paragraphs.pop()
-    subject, body_lines = "", []
-    if paragraphs:
-        flat = [ln for para in paragraphs for ln in [*para, ""]]
-        subject = flat[0]
-        body_lines = flat[1:]
-    subject = subject[:MAX_SUBJECT_CHARS].rstrip() or DEFAULT_SUBJECT
-    body = "\n".join(body_lines).strip("\n")
-    return CleanedMessage(subject, body, tuple(removed), _one_line(trailer))
+    out: list[str] = []
+    for para in paragraphs:
+        if out:
+            out.append("")
+        out.extend(para)
+    return out, removed
+
+
+def _cut_subject(subject: str) -> str:
+    """The first ``MAX_SUBJECT_CHARS`` characters, never ending inside a ``<U+XXXX>`` marker."""
+    if len(subject) <= MAX_SUBJECT_CHARS:
+        return subject
+    end = MAX_SUBJECT_CHARS
+    for found in _MARKER.finditer(subject):
+        if found.start() >= end:
+            break
+        if found.end() > end:
+            end = found.start()
+            break
+    return subject[:end]
+
+
+def _strip_markers(line: str) -> str:
+    stripped = line.lstrip()
+    while True:
+        match = _FIXUP.match(stripped)
+        if match is None:
+            return stripped
+        stripped = stripped[match.end() :]
 
 
 def _strip_fixup(lines: list[str]) -> list[str]:
+    """Strip leading markers from the first line that has text left (a line of markers only is
+    emptied and the next non-blank line is the first)."""
+    out = list(lines)
     for i, line in enumerate(lines):
         if _blank(line):
             continue
-        stripped = line
-        while True:
-            match = _FIXUP.match(stripped)
-            if match is None:
-                break
-            stripped = stripped[match.end() :]
-        return [*lines[:i], stripped, *lines[i + 1 :]]
-    return lines
+        out[i] = _strip_markers(line)
+        if out[i]:
+            break
+    return out
 
 
 def _one_line(trailer: str) -> str:
-    cleaned = " ".join(sanitize(trailer).split())
+    cleaned = sanitize(" ".join(trailer.split()))
     if not cleaned:
         raise ValueError("the trailer is empty")
     return cleaned

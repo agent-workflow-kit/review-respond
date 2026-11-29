@@ -84,8 +84,36 @@ def test_a_malformed_file_is_refused_whole(text: str) -> None:
     assert parse_git_config(text) is None
 
 
-def test_a_key_without_a_value_is_ignored_for_identity() -> None:
-    assert parse_git_config("[user]\nname\nemail = a@b.test\n") == {"user.email": "a@b.test"}
+def test_a_key_without_a_value_is_unset_for_identity() -> None:
+    assert parse_git_config("[user]\nname\nemail = a@b.test\n") == {
+        "user.name": None,
+        "user.email": "a@b.test",
+    }
+    assert parse_git_config("[user]\nname = Ann\nname\n") == {"user.name": None}  # last wins
+
+
+def test_a_valueless_key_overrides_an_earlier_value_and_is_not_usable(tmp_path: Path) -> None:
+    env = home_with(tmp_path, "[user]\nname = Ann\nname\nemail = a@e.test\n")
+    assert global_identity(env, uid=UID) == {"user.name": None, "user.email": "a@e.test"}
+    with pytest.raises(CliError) as err:
+        resolve_identity(cfg(), env, uid=UID)
+    assert err.value.code == "identity_missing"
+    assert resolve_identity(cfg("Cfg", None), env, uid=UID) == ("Cfg", "a@e.test")
+
+
+def test_a_valueless_key_in_the_home_file_unsets_the_xdg_value(tmp_path: Path) -> None:
+    env = home_with(tmp_path, "[user]\nname\n", xdg="[user]\nname = Xdg\nemail = x@e.test\n")
+    with pytest.raises(CliError):
+        resolve_identity(cfg(), env, uid=UID)
+
+
+def test_a_leading_utf8_bom_is_skipped(tmp_path: Path) -> None:
+    text = "\ufeff[user]\n\tname = Ann\n\temail = a@e.test\n"
+    assert parse_git_config(text) == {"user.name": "Ann", "user.email": "a@e.test"}
+    env = home_with(tmp_path, "")
+    (tmp_path / "home" / ".gitconfig").write_bytes(text.encode("utf-8"))
+    assert resolve_identity(cfg(), env, uid=UID) == ("Ann", "a@e.test")
+    assert parse_git_config("[user]\n\ufeffname = x\n") is None  # only at the start
 
 
 # ---- files -------------------------------------------------------------------------------
@@ -185,6 +213,13 @@ def test_a_missing_name_or_email_is_identity_missing(tmp_path: Path, text: str) 
         ("A\nB", "a@e.test"),
         ("A", "a\0@e.test"),
         ("  ", "a@e.test"),
+        (".", "a@e.test"),  # git trims it to nothing and dies
+        (",", "a@e.test"),
+        (" . ; ' ", "a@e.test"),
+        ("A", "."),  # an empty email commit
+        ("A", " ,;. "),
+        ("A" * 1025, "a@e.test"),
+        ("A", "a" * 1020 + "@e.test"),
     ],
 )
 def test_an_identity_git_would_not_take_is_identity_missing(
@@ -194,3 +229,9 @@ def test_an_identity_git_would_not_take_is_identity_missing(
     with pytest.raises(CliError) as err:
         resolve_identity(cfg(name, email), env, uid=UID)
     assert err.value.code == "identity_missing"
+
+
+def test_an_identity_at_the_length_cap_and_with_inner_crud_is_taken(tmp_path: Path) -> None:
+    env = home_with(tmp_path, "")
+    assert resolve_identity(cfg("A" * 1024, "a@e.test"), env, uid=UID)[0] == "A" * 1024
+    assert resolve_identity(cfg("Dr. A, B", "a@e.test"), env, uid=UID)[0] == "Dr. A, B"

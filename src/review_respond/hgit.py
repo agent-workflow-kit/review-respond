@@ -71,6 +71,7 @@ from dataclasses import dataclass, field
 
 from .artifact import MAX_PATH_BYTES, path_problem
 from .gateway import Gateway, Result, parse_version
+from .gitident import value_problem
 
 MIN_GIT_VERSION = (2, 34, 0)
 DEFAULT_TIMEOUT = 60.0
@@ -657,15 +658,10 @@ def _parse_options(
 
 
 def _identity_ok(value: str, what: str) -> str:
-    if (
-        not isinstance(value, str)
-        or not value.strip()
-        or value.startswith("-")
-        or any(c in value for c in "\n\r\0<>")
-        or any(ord(c) < 32 or ord(c) == 127 for c in value)
-    ):
+    if value_problem(value):
         raise HardenedGitError(
-            f"the {what} is empty or holds a control character, '<', '>' or a leading dash"
+            f"the {what} is empty (or only punctuation git trims), too long, or holds a control"
+            " character, '<', '>' or a leading dash"
         )
     return value
 
