@@ -1,0 +1,185 @@
+"""``check_done`` with the diff stage (docs/interface.md: Job, Stored diff): the outcomes that end
+the round (``empty_result``, ``diff_failed``, ``path_state``), the clean checkout that is always
+accounted for and a job killed in the middle of ``extract``."""
+
+# ruff: noqa: F811
+from __future__ import annotations
+
+import os
+import signal
+import time
+from typing import Any
+
+import pytest
+
+from review_respond.cleanup import Cleanup
+from review_respond.gateway import Gateway
+from tests.harness.plugin import World
+from tests.test_job import (
+    C1,
+    CLEAN,
+    Scene,
+    artifact_file,
+    good_artifact,
+    make_round,
+    scene,
+    script_clean,
+    script_reads,
+    script_resume,
+    script_show,
+    script_throwaway,
+    script_wait,
+    show_after,
+    start_job,
+    wait_for,
+)
+
+
+def prepare(sc: Scene, artifact: dict[str, Any], **clean: Any) -> None:
+    (sc.root / "src").mkdir(exist_ok=True)
+    (sc.root / "src" / "app.py").write_text("x = 1\n")
+    script_reads(sc)
+    script_throwaway(sc)
+    script_resume(sc)
+    script_wait(sc)
+    if clean.pop("clean", True):
+        script_clean(sc, **clean)
+    script_show(sc, show_after(sc, artifact=artifact_file(sc, artifact)))
+
+
+def clean_rows(sc: Scene) -> list[tuple[Any, ...]]:
+    return sc.sql("SELECT throwaway_id, role, state FROM throwaway_cleanups WHERE role = 'clean'")
+
+
+def test_no_replies_and_no_change_fails_the_round_empty_result(scene: Scene) -> None:
+    prepare(scene, good_artifact(replies=[]), extracted={"src/app.py": "x = 0\n"})
+    assert scene.job() == 12
+    row = scene.round()
+    assert (row["state"], row["failure_reason"], row["failure_detail"]) == (
+        "failed", "empty_result", None,
+    )  # fmt: skip
+    assert row["counted"] == 1 and scene.comment_states()[C1] == "unhandled"
+    assert clean_rows(scene) == [(CLEAN, "clean", "removed")]
+    names = [c.command for c in scene.calls("wtctl")]
+    assert names[names.index("extract") + 1] == "remove"
+
+
+def test_replies_with_no_change_are_not_empty_result(scene: Scene) -> None:
+    prepare(scene, good_artifact(), extracted={"src/app.py": "x = 0\n"})
+    assert scene.job() == 0
+    assert scene.round()["state"] == "running"
+
+
+def test_a_refused_extract_fails_the_round_diff_failed_and_removes_the_clean_checkout(
+    scene: Scene,
+) -> None:
+    prepare(scene, good_artifact(), extract_exit=12)
+    assert scene.job() == 12
+    row = scene.round()
+    assert (row["state"], row["failure_reason"], row["failure_detail"]) == (
+        "failed", "diff_failed", None,
+    )  # fmt: skip
+    assert clean_rows(scene) == [(CLEAN, "clean", "removed")]
+    assert not scene.calls("wtctl", "label")
+
+
+def test_a_clean_checkout_that_cannot_be_created_is_diff_failed(scene: Scene) -> None:
+    prepare(scene, good_artifact(), clean=False)
+    scene.fakes.script(
+        "wtctl", "create", exit=12, schema=False,
+        json={"error": {"code": "ref_not_found", "message": "gone"}},
+    )  # fmt: skip
+    assert scene.job() == 12
+    assert scene.round()["failure_reason"] == "diff_failed" and clean_rows(scene) == []
+
+
+def test_an_extract_report_that_names_other_paths_is_diff_failed(scene: Scene) -> None:
+    prepare(scene, good_artifact(), extracted={"src/app.py": "x = 1\n", "other.py": "y\n"})
+    assert scene.job() == 12
+    assert scene.round()["failure_reason"] == "diff_failed"
+
+
+def test_a_throwaway_that_changed_after_validation_still_fails_path_state_first(
+    scene: Scene,
+) -> None:
+    prepare(scene, good_artifact(), clean=False)
+    (scene.root / "src" / "app.py").unlink()
+    assert scene.job() == 12
+    row = scene.round()
+    assert (row["failure_reason"], row["failure_detail"]) == ("artifact_invalid", "path_state")
+    assert not scene.calls("wtctl", "extract")
+
+
+def test_a_deleted_file_is_reported_and_staged(scene: Scene) -> None:
+    prepare(
+        scene,
+        good_artifact(changed_files=[], deleted_files=["old.py"]),
+        base={"old.py": "gone\n", "src/app.py": "x\n"},
+        extracted={},
+        deleted=["old.py"],
+    )
+    assert scene.job() == 0
+    assert scene.round()["state"] == "running"
+    assert clean_rows(scene) == [(CLEAN, "clean", "removed")]
+
+
+def test_a_removal_that_is_refused_leaves_the_checkout_recorded(scene: Scene) -> None:
+    prepare(scene, good_artifact(), remove=False)
+    scene.fakes.script(
+        "wtctl", "remove", exit=20, schema=False,
+        json={"error": {"code": "in_use", "message": "busy", "reason": "in_use"}},
+    )  # fmt: skip
+    assert scene.job() == 0
+    assert clean_rows(scene) == [(CLEAN, "clean", "pending")]
+
+
+def test_a_job_killed_in_the_middle_of_extract_leaves_only_a_recorded_clean_checkout(
+    world: World, capsys: pytest.CaptureFixture[str], gateway: Gateway
+) -> None:
+    sc = make_round(world, capsys)
+    (sc.root / "src").mkdir(exist_ok=True)
+    (sc.root / "src" / "app.py").write_text("x = 1\n")
+    script_reads(sc)
+    script_throwaway(sc)
+    script_resume(sc)
+    script_wait(sc)
+    script_show(sc, show_after(sc, artifact=artifact_file(sc, good_artifact())))
+    script_clean(sc, remove=False)
+    # extract answers late: the job is killed while it waits
+    entries = sc.fakes._load()["entries"]  # type: ignore[attr-defined]
+    for entry in entries:
+        if entry["command"] == "extract":
+            entry["result"]["sleep"] = 30.0
+    sc.fakes._save({"entries": entries})  # type: ignore[attr-defined]
+    proc = start_job(sc)
+    wait_for(sc, "wtctl", "extract")
+    # the recorded row exists before extract started; kill the job by its exact pid
+    assert clean_rows(sc) == [(CLEAN, "clean", "pending")]
+    os.kill(proc.pid, signal.SIGKILL)
+    proc.communicate(timeout=60)
+    time.sleep(0.2)
+    row = sc.round()
+    # no half state: the round is still running, nothing was recorded for it, the comments stay
+    # delivered, and the recorded clean checkout is what is left for the cleanup
+    assert (row["state"], row["failure_reason"]) == ("running", None)
+    assert sc.comment_states()[C1] == "delivered"
+    assert clean_rows(sc) == [(CLEAN, "clean", "pending")]
+    # once the round ends, the cleanup removes it (and only it) from the recorded id
+    sc.sql("UPDATE rounds SET state = 'failed', failure_reason = 'job_lost', ended_at = 1")
+    from review_respond.store import Store, open_state_dir, pr_digest, pr_lease_key
+    from tests.harness.throwaways import record, removed
+    from tests.test_check import PR7
+
+    sc.fakes.script("wtctl", "show", json=record(CLEAN, sc.rid, role="clean"),
+                    match={"positionals": {"selector": CLEAN}})  # fmt: skip
+    sc.fakes.script("wtctl", "remove", json=removed(CLEAN, sc.rid),
+                    match={"positionals": {"selector": CLEAN}})  # fmt: skip
+    store = Store.open(open_state_dir(sc.state), write=True, close_state=True)
+    try:
+        lease = store.try_acquire(pr_lease_key(pr_digest(PR7)), heartbeat=None)
+        assert lease is not None
+        report = Cleanup(store, gateway.wtctl).run_pr(lease, PR7)
+        lease.release()
+    finally:
+        store.close()
+    assert CLEAN in report.removed
