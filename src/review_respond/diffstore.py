@@ -220,6 +220,15 @@ def _added_lines(text: bytes, files: Sequence[str]) -> Iterable[tuple[int, str |
             yield number, path, line[1:]
 
 
+def count_non_ascii_added(text: bytes) -> int:
+    """The number of non-ASCII characters in the added lines of a stored patch (bytes that are
+    not valid UTF-8 count one each): what ``show`` prints so a reviewer sees look-alike text."""
+    total = 0
+    for _, _, line in _added_lines(text, ()):
+        total += sum(1 for ch in line.decode("utf-8", "surrogateescape") if ord(ch) > 0x7F)
+    return total
+
+
 def _header_count(text: bytes) -> int:
     """The number of ``diff --git`` headers of a patch (outside hunks, as ``_added_lines``)."""
     count = 0
@@ -283,8 +292,8 @@ class Stats:
 
 @dataclass(frozen=True)
 class StoredDiff:
-    """What the pending record keeps (``pending.py``). ``text`` is the ``diff --cached`` patch, empty
-    with ``sha256`` None when the artifact's files changed nothing (``empty``); ``touched`` is
+    """What the pending record keeps (``pending.py``). ``text`` is the ``diff --cached`` patch,
+    empty with ``sha256`` None when the artifact's files changed nothing (``empty``); ``touched`` is
     every path of the name-status listing, never the artifact's lists."""
 
     text: bytes

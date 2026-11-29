@@ -60,7 +60,10 @@ def new_record_id() -> str:
 def new_unused_record_id(conn: sqlite3.Connection) -> str:
     for _ in range(MAX_ID_ATTEMPTS):
         rid = new_record_id()
-        if not has_records(conn) or conn.execute("SELECT 1 FROM records WHERE id = ?", (rid,)).fetchone() is None:
+        if (
+            not has_records(conn)
+            or conn.execute("SELECT 1 FROM records WHERE id = ?", (rid,)).fetchone() is None
+        ):
             return rid
     raise CliError("internal", "could not find an unused pending id")
 
@@ -194,7 +197,9 @@ def _flags(text: str) -> tuple[Flag, ...]:
 def has_records(conn: sqlite3.Connection) -> bool:
     """False for a database from before the records table (a read-only open never migrates)."""
     return (
-        conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'records'").fetchone()
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'records'"
+        ).fetchone()
         is not None
     )
 
@@ -281,7 +286,9 @@ class RecordFiles:
     reply_sha256: tuple[str, ...]
 
 
-def store_files(state: StateDir, record_id: str, stored: StoredDiff, artifact: Artifact) -> RecordFiles:
+def store_files(
+    state: StateDir, record_id: str, stored: StoredDiff, artifact: Artifact
+) -> RecordFiles:
     """Write the diff, the message and each reply body under the record's directory, named by
     sha256. Files only: a crash before the record's transaction leaves a directory nothing
     names, which the caller removes (``StateDir.delete_owner_files``)."""
@@ -316,9 +323,11 @@ def insert_record(
     rnd = conn.execute(
         "SELECT pr, head_sha, agent_id, throwaway_id FROM rounds WHERE id = ?", (round_id,)
     ).fetchone()
-    pr = None if rnd is None else conn.execute(
-        "SELECT head_ref, base_ref FROM prs WHERE pr = ?", (rnd[0],)
-    ).fetchone()
+    pr = (
+        None
+        if rnd is None
+        else conn.execute("SELECT head_ref, base_ref FROM prs WHERE pr = ?", (rnd[0],)).fetchone()
+    )
     if rnd is None or pr is None or rnd[1] is None:
         raise CliError("internal", f"round {round_id} has no PR or head to record")
     replied = [r.comment_id for r in artifact.replies]
@@ -379,10 +388,14 @@ def read_text(state: StateDir, record: Record) -> RecordText:
     message = state.get_file(record.id, record.message_sha256)
     bodies = tuple(state.get_file(record.id, r.body_sha256) for r in record.replies)
     expected = content_hash(
-        record.diff_sha256, record.message_sha256, [(r.comment_id, r.body_sha256) for r in record.replies]
+        record.diff_sha256,
+        record.message_sha256,
+        [(r.comment_id, r.body_sha256) for r in record.replies],
     )
     if expected != record.content_sha256:
         raise _tampered("a content hash that differs from its parts")
     return RecordText(
-        diff, message.decode("utf-8", "replace"), tuple(b.decode("utf-8", "replace") for b in bodies)
+        diff,
+        message.decode("utf-8", "replace"),
+        tuple(b.decode("utf-8", "replace") for b in bodies),
     )

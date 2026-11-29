@@ -12,7 +12,7 @@ Version 0.x, in progress. Detection, rounds and the session safety settings work
 
 - Finds your open PRs on the hosts you configure and reads their comments through forgectl. Only comments from reviewers you list or from accounts with write access start work; your own comments, bots and everyone else's are recorded and never shown to the agent. Review bodies are not read in 0.x (a review's inline comments are), and a PR whose head lives in a fork gets no round of any kind.
 - Waits for a short quiet period, then runs one round per PR: it creates a throwaway checkout at the PR head and forks the PR's agent session into it, with the eligible comments as fenced data. The fork cannot stage, commit, push or reach the network.
-- The fork edits files and reports replies, the files it changed or deleted and a proposed commit message. Planned: the output becomes a pending confirmation with the diff computed in a clean checkout. Today a successful round stays `running` and nothing is stored for you to confirm.
+- The fork edits files and reports replies, the files it changed or deleted and a proposed commit message. The output becomes a pending confirmation with the diff computed in a clean checkout; you list it with `pending` and read it with `show`. `confirm` is planned.
 - `confirm` (planned) acts only on what you saw: it rebuilds the clean checkout, refuses if the diff changed or the content hash you saw differs, commits with your identity through hardened git, pushes fast-forward only to the PR head ref and then posts the replies through pr-comment.
 - Every reply and push needs your `confirm`. Automatic replies and pushes are planned for a later version (1.x); in 0.x review-respond never pushes or posts without you.
 
@@ -91,15 +91,15 @@ The hosts, repositories and names below are placeholders. Add `--json` whenever 
 Per the interface, a finished round becomes a pending confirmation that you review and act on:
 
 ```text
-review-respond pending                       # planned
-review-respond show <pending id>             # works today for PRs and rounds; pending records are planned
+review-respond pending
+review-respond show <pending id>
 review-respond confirm <id> [--expect SHA]   # planned (alias: approve)
 review-respond edit <id> [--reply COMMENT_ID --body-file F] [--message-file F]   # planned
 review-respond drop-reply <id> <comment_id>  # planned
 review-respond reject <id> [--redo]          # planned
 ```
 
-You read the diff, the commit message and each reply (shown sanitized and marked agent-written), optionally edit or drop replies, then `confirm`. In this version none of the commands marked planned exist yet: a round that ends successfully stays `running` until the stored-diff and pending-record work lands (see the [open issues](https://github.com/agent-workflow-kit/review-respond/issues)), and nothing is committed, pushed or posted. Use `list`, `show` and `stop` to observe rounds. Once the planned commands land, `confirm` needs a human actor (a terminal, or `--yes --actor human:<user>`) and exits 13 otherwise.
+You read the diff, the commit message and each reply (shown sanitized and marked agent-written), optionally edit or drop replies, then `confirm`. In this version a round that ends successfully becomes a pending record you can list (`pending`) and read (`show`); the commands marked planned do not exist yet (see the [open issues](https://github.com/agent-workflow-kit/review-respond/issues)), so nothing is committed, pushed or posted. Use `list`, `show`, `pending` and `stop` to observe rounds. Once the planned commands land, `confirm` needs a human actor (a terminal, or `--yes --actor human:<user>`) and exits 13 otherwise.
 
 ## Commands
 
@@ -112,6 +112,7 @@ review-respond check [--pr PR]
 review-respond respond <pr> [--force] [--include-existing] [--note-file F] [--skill S] [--mode headless|interactive] [--override-escalation]
 review-respond list [--state S] [--repo ID] [--waiting]
 review-respond show <pr | round id | pending id>
+review-respond pending
 review-respond stop <round>
 review-respond cron install|uninstall
 review-respond validate
@@ -120,7 +121,6 @@ review-respond validate
 Planned, not yet implemented (each exits 1 `internal` with a clear message today):
 
 ```text
-review-respond pending
 review-respond confirm <id> [--allow-sensitive] [--expect SHA] [--override-escalation]  (alias: approve)
 review-respond reject <id> [--redo]
 review-respond edit <id> [--reply COMMENT_ID --body-file F] [--message-file F]
@@ -230,7 +230,7 @@ PATH=<dirs>
 
 ## Setup for wtctl
 
-Planned, with the confirmation commands: review-respond will keep a throwaway checkout for every pending confirmation; today none is kept. To keep wtctl from removing them once they are, set these in wtctl's config: `prune.protect_labels` includes `app`, and `throwaway.max_age` is null or longer than review-respond's `pending_ttl`. `review-respond validate` does not check wtctl's configuration; once the commands land, a removed throwaway makes `confirm` exit 12 `throwaway_missing`, and `reject --redo` starts again.
+review-respond keeps the round's throwaway checkout (labeled `pending=<id>`) for every pending confirmation until the record ends. To keep wtctl from removing it, set these in wtctl's config: `prune.protect_labels` includes `app`, and `throwaway.max_age` is null or longer than review-respond's `pending_ttl`. `review-respond validate` does not check wtctl's configuration; once `confirm` lands, a removed throwaway makes `confirm` exit 12 `throwaway_missing`, and `reject --redo` starts again.
 
 ## Platforms
 

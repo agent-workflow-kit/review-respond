@@ -295,7 +295,9 @@ class Finalizer:
             job.check_done(end, shown)
             state = self._state(row.id)
             if state == "running":
-                self._step(row.id, "left_running")  # the run is not over (or the stage failed softly)
+                self._step(
+                    row.id, "left_running"
+                )  # the run is not over (or the stage failed softly)
             elif state == "pending":
                 self._step(row.id, "pending_recorded")
             else:

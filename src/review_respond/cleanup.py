@@ -16,7 +16,8 @@ command that made it (``_job``) and in every ``check``, until it has succeeded.
   ``unknown_throwaway``. A round stays ``pending`` while its record is ``pending``, ``pushing`` or
   ``pushed``, so a terminal round implies a terminal record (one transaction, ``end_record``,
   TODO(#31)); the selection also checks the ``records`` table, so an open record never loses its
-  round throwaway whatever the round's state says. ``wtctl`` refuses a throwaway something still uses (exit 20 ``in_use``): that is
+  round throwaway whatever the round's state says. ``wtctl`` refuses a throwaway something still
+  uses (exit 20 ``in_use``): that is
   retried every pass and never an error; ``throwaway_stuck`` is logged once after ``STUCK_AFTER``
   passes without success, and the retries go on. Exit 0 and exit 10 (``not_found``) both mean it
   is gone.
@@ -155,7 +156,8 @@ class Cleanup:
             " UNION SELECT r.pr FROM rounds r JOIN throwaway_cleanups c ON c.round = r.id"
             "  WHERE c.role = 'clean' AND c.state = 'pending'"
             "  AND r.state NOT IN ('queued', 'running')"
-            "  AND NOT EXISTS (SELECT 1 FROM records k WHERE k.round = r.id AND k.state = 'pushing')"
+            "  AND NOT EXISTS (SELECT 1 FROM records k"
+            "                  WHERE k.round = r.id AND k.state = 'pushing')"
             " UNION SELECT f.pr FROM forks f JOIN rounds r ON r.id = f.round"
             f"  WHERE f.state = 'round' AND r.state IN ({_TERMINAL_SQL})"
             " UNION SELECT p.pr FROM prs p JOIN forks f ON f.agent_id = p.base_agent"
@@ -228,7 +230,8 @@ class Cleanup:
             "SELECT c.round, c.throwaway_id FROM throwaway_cleanups c JOIN rounds r"
             " ON r.id = c.round WHERE r.pr = ? AND c.role = 'clean' AND c.state = 'pending'"
             " AND r.state NOT IN ('queued', 'running')"
-            " AND NOT EXISTS (SELECT 1 FROM records k WHERE k.round = r.id AND k.state = 'pushing')"
+            " AND NOT EXISTS (SELECT 1 FROM records k"
+            "                 WHERE k.round = r.id AND k.state = 'pushing')"
             " ORDER BY c.updated_at, c.throwaway_id LIMIT ?",
             (pr, MAX_PER_PR),
         ).fetchall()

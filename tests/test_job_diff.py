@@ -24,6 +24,7 @@ from tests.test_job import (
     make_round,
     scene,  # noqa: F401 - fixture
     script_clean,
+    script_label,
     script_reads,
     script_resume,
     script_show,
@@ -42,6 +43,8 @@ def prepare(sc: Scene, artifact: dict[str, Any], **clean: Any) -> None:
     script_throwaway(sc)
     script_resume(sc)
     script_wait(sc)
+    if clean.pop("label", False):  # only a round that reaches ``pending`` labels its throwaway
+        script_label(sc)
     if clean.pop("clean", True):
         script_clean(sc, **clean)
     script_show(sc, show_after(sc, artifact=artifact_file(sc, artifact)))
@@ -65,9 +68,9 @@ def test_no_replies_and_no_change_fails_the_round_empty_result(scene: Scene) -> 
 
 
 def test_replies_with_no_change_are_not_empty_result(scene: Scene) -> None:
-    prepare(scene, good_artifact(), extracted={"src/app.py": "x = 0\n"})
+    prepare(scene, good_artifact(), label=True, extracted={"src/app.py": "x = 0\n"})
     assert scene.job() == 0
-    assert scene.round()["state"] == "running"
+    assert scene.round()["state"] == "pending"
 
 
 def test_a_refused_extract_fails_the_round_diff_failed_and_removes_the_clean_checkout(
@@ -114,17 +117,18 @@ def test_a_deleted_file_is_reported_and_staged(scene: Scene) -> None:
     prepare(
         scene,
         good_artifact(changed_files=[], deleted_files=["old.py"]),
+        label=True,
         base={"old.py": "gone\n", "src/app.py": "x\n"},
         extracted={},
         deleted=["old.py"],
     )
     assert scene.job() == 0
-    assert scene.round()["state"] == "running"
+    assert scene.round()["state"] == "pending"
     assert clean_rows(scene) == [(CLEAN, "clean", "removed")]
 
 
 def test_a_removal_that_is_refused_leaves_the_checkout_recorded(scene: Scene) -> None:
-    prepare(scene, good_artifact(), remove=False)
+    prepare(scene, good_artifact(), label=True, remove=False)
     scene.fakes.script(
         "wtctl", "remove", exit=20, schema=False,
         json={"error": {"code": "in_use", "message": "busy", "reason": "in_use"}},
