@@ -533,7 +533,11 @@ class Job:
             pr_lease,
             self.cfg,
             log=self.log,
-            on_read=HandledSet(pr_lease, record_open=pending.record_open).record_read,
+            on_read=HandledSet(
+                pr_lease,
+                record_open=pending.record_open,
+                attention_ineligible=self.cfg.attention.ineligible_comment,
+            ).record_read,
         )
         before = self._failures()
         try:

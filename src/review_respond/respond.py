@@ -266,7 +266,11 @@ def _start(
         lease,
         settings,
         log=ctx.log,
-        on_read=HandledSet(lease, record_open=pending.record_open).record_read,
+        on_read=HandledSet(
+            lease,
+            record_open=pending.record_open,
+            attention_ineligible=settings.attention.ineligible_comment,
+        ).record_read,
     )
     stored = _read(det, lease, req)
     refuse_in_progress(conn, req.pr)

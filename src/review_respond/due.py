@@ -25,7 +25,8 @@ Seams owned by later issues (``RoundFacts`` carries them, all defaulting to "non
   come from the rounds and records tables (``rounds.round_facts``).
 - ``agent_busy`` is ``prs.agent_busy``, the last observation of the base agent; its writer, and
   the writer of ``prs.base_agent``, is ``lineage.resolve_base`` (#19).
-- TODO(#37): ``post-attention`` ``round_limit`` fires once when ``apply`` reports ``new_block``.
+- ``apply`` queues ``post-attention`` ``round_limit`` / ``no_agent`` in the transaction that sets
+  the block (``outbox.queue_attention``), so each block episode fires once.
 - ``respond`` (``respond.py``) calls ``clear_block`` with ``human_respond``, ``human_force`` for
   ``round_limit`` (or ``max_rounds_raised``), under the PR's lease.
 """
@@ -40,6 +41,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Final
 
+from . import outbox
 from .config import Config
 from .durations import duration_ms
 from .errors import CliError
@@ -362,6 +364,17 @@ def apply(lease: Lease, pr: str, i: DueInputs) -> Applied:
             ):
                 return Applied(False, "stale")
             new_block = decision.set_block
+            now = lease.store.clock.now().timestamp()
+            if new_block == "round_limit":
+                outbox.queue_attention(
+                    conn, object_type="pr", object_id=pr, reason="round_limit",
+                    details={"rounds": i.facts.counted}, now=now,
+                )  # fmt: skip
+            elif new_block == "no_agent":
+                outbox.queue_attention(
+                    conn, object_type="pr", object_id=pr, reason="no_agent",
+                    details={"pr": pr}, now=now,
+                )  # fmt: skip
     return Applied(decision.due, decision.why, new_block, decision.clear)
 
 

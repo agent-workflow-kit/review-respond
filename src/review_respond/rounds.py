@@ -26,12 +26,11 @@ Seams owned by later issues:
   (``recordend.end_record``); ``round_facts.record_open`` reads the records table and also
   counts a round that is ``pending`` (a round stays pending while its record is pending, pushing
   or pushed).
-- TODO(#37): ``post-pending`` and ``post-attention`` (``escalated``, ``failed``, ``job_lost``,
-  the third ``read_failed``) are queued by the ``extra`` step of the ending transition
-  (``to_escalated``, ``to_failed``, ``to_canceled``, ``finish_run``, ``reconcile_lost``,
-  ``cancel_read_failed``, ``cancel_flagged``, ``start``'s ``nothing_to_respond``): it runs in the
-  same transaction after the block is set and is told whether this call set it (``new_block``,
-  also on ``Transition``); the post is queued only for a new block.
+- ``post-attention`` (``escalated``, ``failed``, ``job_lost``, the third ``read_failed``,
+  ``pr_closed``) is queued by the ``extra`` step of every ending transition, which defaults to
+  ``outbox.end_step``: it runs in the same transaction after the block is set and is told whether
+  this call set it (``new_block``, also on ``Transition``); a block's event is queued only for a
+  new block. ``post-pending`` is queued by ``pending.insert_record`` (the ``to_pending`` step).
 - ``respond`` (``respond.py``, #25) clears the block (``due.clear_block``) before it creates its
   round, and ``stop`` (``stop.py``) sets the cancel flag with ``request_cancel``. The forks rows and
   ``agent_busy`` are ``lineage``'s (#19).
@@ -48,7 +47,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
-from . import due, lineage
+from . import due, lineage, outbox
 from .audit import ROUND_STATES
 from .errors import CliError
 from .handled import HandledSet
@@ -335,8 +334,8 @@ class Rounds:
                 raise CliError("internal", f"round {row.id} changed under the write lock")
             after = get_round(conn, row.id)
             assert after is not None
-            if planned.ends and extra is not None:
-                extra(conn, after, planned.new_block)
+            if planned.ends:  # every end queues its post-attention events (outbox.end_step)
+                (extra or outbox.end_step)(conn, after, planned.new_block)
         if after.state != row.state:
             self._emit(after, row.state, after.state, planned.why)
         return Transition(True, after, planned.new_block)
@@ -380,6 +379,7 @@ class Rounds:
         mode: str | None = None,
         clear_block: tuple[str, str] | None = None,
         reset_read_failures: bool = False,
+        decision_ids: Sequence[str] = (),
     ) -> RoundRow:
         """The round row of a due PR or a human ``respond`` (the ``pre-round`` hooks continued).
         ``clear_block`` is ``(expected reason, cause)``: the block is cleared (a no-op when the
@@ -424,10 +424,10 @@ class Rounds:
                 raise CliError("internal", "could not find a free round id")
             conn.execute(
                 "INSERT INTO rounds (id, pr, number, state, trigger_kind, forced,"
-                " include_existing, note_sha256, base_agent_id, created_at, skill, mode)"
-                " VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)",
+                " include_existing, note_sha256, base_agent_id, created_at, skill, mode, decision_ids)"
+                " VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (rid, pr, number, trigger, int(forced), int(include_existing), note_sha256,
-                 base_agent_id, self._now(), skill, mode),
+                 base_agent_id, self._now(), skill, mode, json.dumps(list(decision_ids))),
             )  # fmt: skip
             if clear_block is not None:
                 due.clear_block_in(conn, pr, clear_block[1], expect=clear_block[0])
@@ -603,7 +603,7 @@ class Rounds:
         unreadable, the session settings are unsafe): ``queued`` -> ``failed`` (``internal``),
         not counted, block ``failed`` (docs/interface.md Round states): without a block a due
         ``check`` would queue the same round again at every pass. ``post-attention`` ``failed``
-        is queued by ``extra`` (TODO(#37)), like every other ``failed`` end."""
+        is queued by the default end step, like every other ``failed`` end."""
 
         def body(conn: sqlite3.Connection, row: RoundRow) -> _Plan | None:
             new_block = self._block(conn, row, "failed")
@@ -730,7 +730,7 @@ class Rounds:
     def to_pending(self, round_id: str, *, extra: RecordStep | None = None) -> Transition:
         """The run ended ``done``, the artifact validated and the stored diff was built: the
         delivered comments are handled and ``extra`` (the pending record's insert) runs in the
-        same transaction. TODO(#37): ``post-pending``."""
+        same transaction (``insert_record`` queues ``post-pending``)."""
         return self._run(round_id, frozenset({"running"}), lambda c, r: self._pending(c, r, extra))
 
     def to_escalated(

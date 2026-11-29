@@ -9,28 +9,32 @@ Seams owned by later issues:
 - Step 4 (#24): a round is started for each due PR, oldest due first (the oldest time an eligible
   comment became unhandled), while `jobs.max_running` queued plus running rounds are not reached;
   a due PR over the cap stays `waiting` (`capacity`), marked `DUE` in the human output. The job is
-  placed by `placement.Placement` (jobsctl or detached). TODO(#37): the `pre-round` hooks run
-  between the due rule and the round row; a PR whose hooks vetoed or escalated is `waiting`.
+  placed by `placement.Placement` (jobsctl or detached). The `pre-round` hooks run between the due
+  rule and the round row (`hooks.HookRunner.run_pre`); a veto sets block `hook_vetoed`, an
+  escalation `hook_escalated` (and queues `post-attention` `escalated`, cause `hook`), the PR is
+  `waiting` and reports `vetoed` or `escalated`; `started_round` stays null.
 - Step 5 (#24): housekeeping reconciles queued rounds, finalizes running rounds whose job is gone
   and resolves held jobs of escalated rounds (`finalizer.py`). The rounds of closed or merged PRs
   are stopped first, by the same function as `stop` (`stop.py`, actor `auto:review-respond`,
-  `cancel_reason: pr_closed`) under the PR's lease taken without waiting; TODO(#37):
-  `post-attention` `pr_closed`. Right after, `pending` records that expired or whose PR closed
+  `cancel_reason: pr_closed`) under the PR's lease taken without waiting; `post-attention`
+  `pr_closed` is queued when each round ends (`outbox.end_step`). Right after, `pending` records that expired or whose PR closed
   are ended by `recordend.end_record` (expiry first), each under its PR's lease taken without
   waiting; `pushing` and `pushed` records are never ended (`confirm_incomplete` is logged for the
   old ones). The cleanup (`cleanup.py`: throwaway removal, fork marks, unknown throwaways, temp
-  files) runs next, then the `remote_moved` comparison (`recordend.note_moved`); TODO(#37): the
-  `post-attention` hooks `pending_expired`, `pr_closed`, `confirm_incomplete` (once per record)
-  and `remote_moved` (once per new head).
+  files) runs next, then the `remote_moved` comparison (`recordend.note_moved`). The
+  `post-attention` events `pending_expired`, `pr_closed` and `remote_moved` are queued by the
+  transactions of those functions; `confirm_incomplete` by `recordend.queue_incomplete` (once per
+  record).
 - Before the due rule, a PR with eligible comments and no round or record in progress gets
   `lineage.resolve_base` (agent-spawn `show`/`list`, wtctl `show`): it stores `prs.base_agent` and
   the `agent_busy` observation the rule reads. When agent-spawn cannot be read the PR reports
   `lower_failed`, is not due and nothing is set or cleared for it. Forks marked for teardown are
-  torn down at the end of a full pass (`lineage.teardown_pass`); TODO(#37): `teardown_refused`
-  fires `post-attention` (it is logged as a warning meanwhile).
+  torn down at the end of a full pass (`lineage.teardown_pass`, which queues `post-attention`
+  `teardown_refused` when it sets `refused_at`; the warning is logged too).
 - `RoundFacts` come from the rounds and records tables (`rounds.round_facts`); the
   `pending_state` log events belong to the code that moves a record's state (`recordend`).
-- Step 6 (hook delivery) arrives with TODO(#37).
+- Step 6 delivers the queued post events (`hooks.HookRunner.deliver`, under the pass lease), in a
+  full pass and in `check --pr`; a failing hook is logged and retried later, never an error.
 """
 
 from __future__ import annotations
@@ -42,7 +46,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import due, lineage, pending, prstate, recordend, rounds
+from . import due, lineage, outbox, pending, prstate, recordend, rounds
 from .audit import format_ts
 from .cleanup import Cleanup
 from .config import Config
@@ -51,6 +55,7 @@ from .errors import EXIT_FAILED, EXIT_OK, CliError
 from .finalizer import Finalizer
 from .gateway import AgentSpawn, Gateway, GatewayError, Wtctl
 from .handled import HandledSet
+from .hooks import HookRunner, apply_verdict
 from .output import Context, Outcome, sanitize_line
 from .placement import Placement
 from .prref import host_of, parse_pr
@@ -138,6 +143,7 @@ class _Pass:
         self.gateway = Gateway(child_env(dict(os.environ), tokens))
         self.spawn = AgentSpawn(self.gateway)
         self.wtctl = Wtctl(self.gateway)
+        self.hooks = HookRunner(self.gateway, settings, os.environ, log=ctx.log)
         self.on_event = ctx.log.lease_callback() if ctx.log is not None else None
         self.leases: dict[str, Lease] = {}  # the PR leases held right now
         self.report = _Report()  # what the pass has found so far (printed if it stops at exit 12)
@@ -180,9 +186,11 @@ class _Pass:
 
     def record_read(self, stored: StoredPr, read: Any) -> None:
         # the PR lease serializes the reads of one PR (HandledSet.record_read)
-        HandledSet(self.leases[stored.pr], record_open=pending.record_open).record_read(
-            stored, read
-        )
+        HandledSet(
+            self.leases[stored.pr],
+            record_open=pending.record_open,
+            attention_ineligible=self.settings.attention.ineligible_comment,
+        ).record_read(stored, read)
 
     def detection(self) -> Detection:
         return Detection(
@@ -258,8 +266,12 @@ class _Pass:
             return
         if self.ctx.log is not None:
             for item in done:
-                if item.refused:  # TODO(#37): post-attention teardown_refused
+                if item.refused:  # the event was queued with `refused_at`
                     self.ctx.log.warning("teardown_refused", pr=item.pr)
+
+    def deliver(self) -> None:
+        """Step 6: deliver the queued post events. A failing hook never fails the pass."""
+        self._guard("outbox", lambda: self.hooks.deliver(self.lease, now=self.now()))
 
     def _log_state(self, result: _PrResult, why: str | None = None) -> None:
         before = self.before.get(result.pr)
@@ -322,10 +334,25 @@ class _Pass:
         except CliError as error:
             result.errors.append(error.code)
             return False
-        # TODO(#37): the `pre-round` hooks run here; a veto or an escalation creates no round.
+        payload = outbox.pre_round_payload(
+            conn, result.pr, trigger="check", forced=False, comment_count=len(inputs.eligible)
+        )
+        verdict = self.hooks.run_pre("pre-round", payload)
+        if not verdict.proceeds:
+            with lease.transaction() as tx:
+                apply_verdict(tx, result.pr, verdict, now=self.now())
+            result.errors.append("vetoed" if verdict.verdict == "veto" else "escalated")
+            result.state = prstate.derive(conn, self.settings, result.pr, self.now()).state
+            self._log_state(result, "hook_" + ("vetoed" if verdict.verdict == "veto" else "escalated"))
+            return False
         machine = rounds.Rounds(lease, log=self.ctx.log)
         try:
-            row = machine.create(result.pr, trigger="check", base_agent_id=inputs.base_agent)
+            row = machine.create(
+                result.pr,
+                trigger="check",
+                base_agent_id=inputs.base_agent,
+                decision_ids=verdict.decision_ids,
+            )
         except CliError as error:
             if error.code == "refused" and error.reason == "round_active":
                 return False
@@ -409,20 +436,23 @@ class _Pass:
             to = recordend.ending(rec, state, self.now())
             if to is not None:
                 # No `cleanup` here: the cleanup step of this pass (`_cleanup`) covers the PR.
-                # TODO(#37): post-attention `pending_expired` (expired) or `pr_closed` (closed),
-                # queued through end_record's `extra` in the same transaction
+                # end_record queues post-attention `pending_expired` / `pr_closed` in its own
+                # transaction
                 recordend.end_record(self.leases[pr], record_id, to, log=self.ctx.log)
 
     def _watch_records(self, only: str | None) -> None:
         """``confirm_incomplete`` for ``pushing`` and ``pushed`` records older than
-        ``pending_ttl`` (logged each pass; TODO(#37): the hook's dedupe key fires it once), and
+        ``pending_ttl`` (logged each pass; the hook event is queued once per record), and
         the ``remote_moved`` comparison of the open PRs' heads with their pending records that
         have a diff."""
         conn = self.store.conn
-        if self.ctx.log is not None:
-            for rec in recordend.incomplete(conn, self.now()):
-                if only is None or rec.pr == only:
-                    self.ctx.log.warning("confirm_incomplete", key=rec.id, pr=rec.pr)
+        for rec in recordend.incomplete(conn, self.now()):
+            if only is not None and rec.pr != only:
+                continue
+            if self.ctx.log is not None:
+                self.ctx.log.warning("confirm_incomplete", key=rec.id, pr=rec.pr)
+            self.lease.renew()
+            self._guard(f"incomplete:{rec.id}", lambda r=rec: self._queue_incomplete(r.id, r.pr))
         for rec in pending.list_open(conn):
             if rec.state != "pending" or rec.diff_sha256 is None:
                 continue
@@ -430,6 +460,11 @@ class _Pass:
                 continue
             self.lease.renew()
             self._guard(f"moved:{rec.id}", lambda r=rec: self._compare_head(r.id, r.pr))
+
+    def _queue_incomplete(self, record_id: str, pr: str) -> None:
+        with self.scope(pr) as free:
+            if free:
+                recordend.queue_incomplete(self.leases[pr], record_id)
 
     def _compare_head(self, record_id: str, pr: str) -> None:
         with self.scope(pr) as free:
@@ -441,7 +476,7 @@ class _Pass:
             if found is None or found[0] != "open":
                 return
             if recordend.note_moved(self.leases[pr], record_id, found[1]):
-                # TODO(#37): post-attention `remote_moved`, once per new head
+                # note_moved queued post-attention `remote_moved` (once per new head)
                 if self.ctx.log is not None:
                     self.ctx.log.warning("remote_moved", key=record_id, pr=pr)
 
@@ -581,7 +616,7 @@ class _Pass:
         self.start_rounds()
         self.housekeeping()
         self.teardown()
-        # TODO(#37): step 6, deliver the queued hook events
+        self.deliver()
         if detected.all_failed:
             report.error = CliError("all_hosts_failed", "no host could be read")
         return report
@@ -628,6 +663,7 @@ class _Pass:
             report.prs.append(self.evaluate(pr, self.leases[pr], errors))
         self.start_rounds(pr)
         self.housekeeping(pr)
+        self.deliver()
         return report
 
     def _host_failed(self, report: _Report, host: str, code: str) -> _Report:

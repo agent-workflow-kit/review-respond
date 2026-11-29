@@ -32,6 +32,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from hashlib import sha256
 from typing import Any, Final
 
+from . import outbox
 from .detect import CommentRead, ReadComment, StoredPr, absent_comment_ids
 from .errors import CliError
 from .prompt import sanitize
@@ -205,8 +206,10 @@ class HandledSet:
         record_open: RecordOpen | None = None,
         now: Callable[[], float] | None = None,
         prune_grace: float = PRUNE_GRACE_SECONDS,
+        attention_ineligible: bool = False,
     ) -> None:
         self.lease = lease
+        self._attention_ineligible = attention_ineligible
         self._prune_grace = prune_grace
         self._record_open = record_open
         self._now = now or (lambda: lease.store.clock.now().timestamp())
@@ -324,8 +327,26 @@ class HandledSet:
         live = [r.id for r in rows.values() if r.state not in ("deleted", "delivered")]
         for comment_id in sorted(absent_comment_ids(live, read)):
             self._change(conn, rows[comment_id], {"state": "deleted"}, now)
+        if self._attention_ineligible:
+            self._ineligible_attention(conn, pr.pr, now)
         if read.complete:  # the records now match the read that detect.py stamped as read
             conn.execute("UPDATE prs SET records_current = 1, rev = rev + 1 WHERE pr = ?", (pr.pr,))
+
+    def _ineligible_attention(self, conn: sqlite3.Connection, pr: str, now: float) -> None:
+        """``post-attention`` ``ineligible_comment``: once per PR, for the first comment that is
+        ineligible because its author is unknown or has no write access. ``own``, ``bot``,
+        ``resolved``, ``minimized`` and ``unknown_access`` (a lookup that may pass on the next
+        read) are not actionable and never fire it."""
+        count = conn.execute(
+            "SELECT count(*) FROM comments WHERE pr = ? AND eligible = 0 AND state != 'deleted'"
+            " AND reason IN ('unknown_author', 'no_access')",
+            (pr,),
+        ).fetchone()[0]
+        if count:
+            outbox.queue_attention(
+                conn, object_type="pr", object_id=pr, reason="ineligible_comment",
+                details={"comment_count": count}, now=now, once=True,
+            )  # fmt: skip
 
     def _installed_at(self, conn: sqlite3.Connection) -> datetime:
         row = conn.execute("SELECT value FROM meta WHERE key = 'installed_at'").fetchone()

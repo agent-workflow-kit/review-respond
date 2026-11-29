@@ -17,7 +17,7 @@ Seams owned by later issues:
   ``moved_head`` and, for a late-landed push, ``state`` and ``commit_sha``. TODO(#33),
   TODO(#34), TODO(#35): ``commit_shas``, ``commit_sha`` of a push, ``push_started_at`` and the
   reply statuses; ``removed_line_count`` is the commit-message procedure's (always 0 here).
-- TODO(#37): ``post-pending`` is queued by ``insert_record``'s transaction.
+- ``post-pending`` is queued by ``insert_record``'s transaction (``outbox.queue_post_pending``).
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from typing import Any, Final
 
 from .artifact import Artifact
 from .diffstore import Flag, StoredDiff
+from . import outbox
 from .errors import CliError
 from .store import StateDir
 
@@ -362,6 +363,7 @@ def insert_record(
             (record_id, position, comment_id, None if thread is None else thread[0], sha,
              dedupe_key(record_id, comment_id)),
         )  # fmt: skip
+    outbox.queue_post_pending(conn, record_id, now)
 
 
 # ---- reading the stored files --------------------------------------------------------------
