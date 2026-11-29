@@ -1056,3 +1056,38 @@ def test_every_writer_of_last_comments_read_at_also_clears_records_current() -> 
                 found += 1
                 assert "records_current = 0" in sql, f"{path.name}: {sql}"
     assert found >= 1  # the scan finds the writer in detect.py
+
+
+def queued_events(store: Store) -> list[tuple[str, str, dict[str, Any]]]:
+    import json
+
+    return [
+        (r[0], r[1], json.loads(r[2]))
+        for r in store.conn.execute(
+            "SELECT reason, dedupe_key, json_extract(payload, '$.details') FROM outbox"
+            " ORDER BY seq"
+        )
+    ]
+
+
+def test_apply_queues_round_limit_in_the_block_transaction_once_per_episode(
+    store: Store, lease: Lease, handled: HandledSet, pr: str, gateway: Gateway
+) -> None:
+    probe = seeded(store, handled, pr, gateway, facts=RoundFacts(counted=3))
+    due.apply(lease, pr, probe)
+    digest = due.pr_digest(pr)
+    assert queued_events(store) == [("round_limit", f"{digest}.round_limit.0", {"rounds": 3})]
+    held = due.get_block(store.conn, pr)
+    due.apply(lease, pr, replace(probe, block=held))  # the block stands: nothing new
+    assert len(queued_events(store)) == 1
+    assert due.clear_block(lease, pr, "human_force")
+    due.apply(lease, pr, replace(probe, block=None))  # a new episode
+    assert [k for _, k, _ in queued_events(store)][-1] == f"{digest}.round_limit.1"
+
+
+def test_apply_queues_no_agent_with_its_block(
+    store: Store, lease: Lease, handled: HandledSet, pr: str, gateway: Gateway
+) -> None:
+    base = seeded(store, handled, pr, gateway, base_agent=None)
+    due.apply(lease, pr, base)
+    assert queued_events(store) == [("no_agent", f"{due.pr_digest(pr)}.no_agent.0", {"pr": pr})]

@@ -18,10 +18,12 @@ Under the PR's ``pr:`` lease (waited for up to 30 s, then exit 20 ``busy``):
 rows (``agent_busy`` is the stored observation) and nothing is written. The note is passed in a
 file or on stdin, never in argv or the environment; it is stored with the PR (8 KiB at most).
 
-Seams: TODO(#37): the ``pre-round`` hooks run just before the block is cleared (a veto exits 11
-and sets block ``hook_vetoed``, an escalation exits 13 and sets ``hook_escalated`` unless
-``--override-escalation``); the audit file has no ``respond`` action, so nothing is recorded there
-(the round's ``round_state`` log event is the record).
+The ``pre-round`` hooks run just before the block is cleared (a veto exits 11 and sets block
+``hook_vetoed``, an escalation exits 13 and sets ``hook_escalated`` and queues ``post-attention``
+``escalated``, unless ``--override-escalation`` makes it continue; a veto still vetoes). An
+existing block stays as it is. The audit file has no ``respond`` action, so the override is
+recorded as the log warning ``escalation_overridden`` and the hooks' ``decision_id`` values in the
+round row and in the ``hook_result`` log events.
 """
 
 from __future__ import annotations
@@ -33,12 +35,13 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any, Final
 
-from . import due, lineage, pending, rounds
+from . import due, lineage, outbox, pending, rounds
 from .config import Config
 from .detect import Detection, StoredPr, get_pr
 from .errors import CliError
 from .gateway import Gateway, GatewayError
 from .handled import HandledSet, read_records
+from .hooks import HookRunner, apply_verdict
 from .output import Context, Outcome, sanitize_line
 from .placement import Placement
 from .prompt import is_visible
@@ -77,8 +80,6 @@ def _has_visible_text(text: str) -> bool:
 def read_request(args: argparse.Namespace) -> Request:
     """The usage checks, before any lease or sibling call."""
     pr = parse_pr(args.pr)
-    # todo(#37): record override_escalation for respond when the pre-round hooks land
-    # (the flag is accepted by the parser and has no effect until then)
     skill: str | None = args.skill
     if skill is not None and (not _SKILL.fullmatch(skill) or ".." in skill):
         raise CliError("usage", "--skill does not match agent-spawn's skill grammar")
@@ -296,7 +297,22 @@ def _start(
         raise CliError("nothing_to_respond", "no eligible unhandled comment")
     placement = Placement(settings, state, gateway, config=ctx.config, log=ctx.log)
     placement.jobsctl_present()  # a too old jobsctl is found before anything changes
-    # TODO(#37): the `pre-round` hooks run here, before the block is cleared and the round exists
+    runner = HookRunner(gateway, settings, os.environ, log=ctx.log)
+    verdict = runner.run_pre(
+        "pre-round",
+        outbox.pre_round_payload(
+            conn, req.pr, trigger="respond", forced=req.force, comment_count=len(ids)
+        ),
+        override_escalation=ctx.override_escalation,
+    )
+    if not verdict.proceeds:
+        with lease.transaction() as tx:
+            apply_verdict(tx, req.pr, verdict, now=lease.store.clock.now().timestamp())
+        error = verdict.error()
+        assert error is not None
+        raise error
+    if verdict.escalated and ctx.log is not None:
+        ctx.log.warning("escalation_overridden", pr=req.pr)
     clearing = _block_clearing(conn, req, stored, settings)
     note_sha256 = state.put_file(stored.digest, req.note) if req.note is not None else None
     machine = Rounds(lease, log=ctx.log)
@@ -313,6 +329,7 @@ def _start(
         mode=req.mode,
         clear_block=clearing,
         reset_read_failures=True,
+        decision_ids=verdict.decision_ids,
     )
     try:
         placement.submit(machine, row)
