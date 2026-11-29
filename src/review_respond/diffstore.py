@@ -364,6 +364,9 @@ class DiffOutcome:
     failure: str | None = None
     detail: str | None = None
     message: str = ""
+    # confirm time (``keep_clean``): the clean checkout the stage kept, for the commit
+    clean_id: str | None = None
+    clean_root: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -452,6 +455,8 @@ class DiffStage:
         config_dir: str,
         warn: Callable[[str], None] = lambda code: None,
         now: Callable[[], float] = time.time,
+        record_clean_with: Callable[[str], None] | None = None,
+        keep_clean: bool = False,
     ) -> None:
         self.wtctl = wtctl
         self.git_gateway = git_gateway
@@ -462,6 +467,11 @@ class DiffStage:
         self.config_dir = config_dir
         self.warn = warn
         self.now = now
+        # ``confirm`` records its clean checkout on the pending record (with a ``role=clean``
+        # cleanup row) and keeps it for the commit; record time records it on the running round
+        # and removes it with the stage.
+        self._record_with = record_clean_with
+        self.keep_clean = keep_clean
         self._made: list[str] = []
 
     # -- the entry point ---------------------------------------------------------------------
@@ -480,16 +490,24 @@ class DiffStage:
         self._discard_leftovers(round_id)
         self._made = []
         try:
+            kept: tuple[str, str] | None = None
             if not artifact.changed_files and not artifact.deleted_files:
                 stored = self._assemble_empty(artifact, replies)
             else:
-                _, clean_root = self._create_clean(round_id, repo, head_sha)
+                clean = self._create_clean(round_id, repo, head_sha)
                 stored = self._build(
-                    round_id, round_throwaway, round_root, clean_root, artifact, replies
+                    round_id, round_throwaway, round_root, clean[1], artifact, replies
                 )
+                kept = clean if self.keep_clean else None
             if stored.empty and not artifact.replies:
                 return DiffOutcome(failure="empty_result", message="no replies and no changes")
-            return DiffOutcome(stored=stored)
+            if kept is not None:
+                self._made.remove(kept[0])  # kept for the commit: not removed below
+            return DiffOutcome(
+                stored=stored,
+                clean_id=None if kept is None else kept[0],
+                clean_root=None if kept is None else kept[1],
+            )
         except _Fail as exc:
             return DiffOutcome(
                 failure=exc.failure, detail=exc.detail, message=sanitize(str(exc), max_chars=200)
@@ -550,7 +568,10 @@ class DiffStage:
         # record: removal is attempted at the end of the run, and the row is written at once
         self._made.append(wt)
         try:
-            record_clean(self.lease, round_id, wt, self.now())
+            if self._record_with is not None:
+                self._record_with(wt)
+            else:
+                record_clean(self.lease, round_id, wt, self.now())
         except (CliError, ValueError, sqlite3.Error) as exc:
             if isinstance(exc, ForeignCleanError):
                 self._made.remove(wt)  # recorded for something else: never removed from here

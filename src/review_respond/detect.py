@@ -1264,3 +1264,56 @@ class Detection:
                 "UPDATE prs SET read_failures = read_failures + 1, rev = rev + 1 WHERE pr = ?",
                 (pr,),
             )
+
+
+# ---- reads without a pass (confirm) -----------------------------------------------------------
+
+
+def _read(
+    gateway: Gateway, call: Callable[[], Result], parse: Callable[[Result], Any], what: str
+) -> Any:
+    """One forgectl read checked like a pass checks it: any failure is ``lower_failed`` and
+    changes nothing (the callers write nothing before the answer is checked)."""
+    try:
+        outcome = call()
+    except GatewayError:
+        raise CliError(
+            "lower_failed",
+            f"forgectl {what} could not run",
+            lower={"code": "spawn_failed"},
+        ) from None
+    code = _failure_code(outcome)
+    if code is None:
+        try:
+            return parse(outcome)
+        except _Bad:
+            code = "bad_output"
+    lower = _lower(outcome, code)
+    if code == "bad_output":
+        lower = {"code": "bad_output", "message": f"forgectl {what} output does not fit"}
+    raise CliError("lower_failed", f"forgectl {what} failed ({code})", lower=lower)
+
+
+def read_pr_facts(gateway: Gateway, pr: str) -> PrFacts:
+    """``forgectl show`` of one PR, checked against its pinned schema (``lower_failed`` on any
+    failure; the answer must be for ``pr``). Reads only, stores nothing: ``confirm`` uses it to
+    decide a closed PR, a fork and the head."""
+
+    def parse(result: Result) -> PrFacts:
+        facts = _parse_facts(result.json, "show", show=True)
+        if facts.pr != pr:
+            raise _Bad("the answer is for another PR")
+        return facts
+
+    return _read(gateway, lambda: gateway.forgectl.show(pr), parse, "show")
+
+
+def read_pr_comments(gateway: Gateway, pr: str) -> CommentRead:
+    """``forgectl comments`` of one PR, checked against its pinned schema (``lower_failed`` on any
+    failure). Reads only: no verdicts, nothing stored."""
+    return _read(
+        gateway,
+        lambda: gateway.forgectl.comments(pr),
+        lambda result: _parse_comments(result, pr),
+        "comments",
+    )

@@ -1,1 +1,406 @@
-"""The confirm order, push recovery and replies (Stage 4)."""
+"""``confirm``: steps 1 to 5 of the confirm order (docs/interface.md: confirm, Confirm order).
+
+Step 1 preconditions (state table, human actor, expiry, ``--expect``, the stored files' hashes,
+the PR lease, the prompt), step 2 live reads (``confirmlive``), step 3 the ``pre-push`` hook point
+and steps 4 and 5 the clean checkout and the recomputed diff (``confirmdiff``). ``--dry-run`` runs
+steps 1 and 2 without a lease, a write or a prompt and prints the plan.
+
+Judgment calls (conservative readings, see docs/design.md):
+
+- The human gate (exit 13, nothing changes) comes before the expiry end, so an automatic actor can
+  never end a record; a state that refuses (``not_pending``, ``expired``, ``pr_closed``) is read
+  from the table first and changes nothing either.
+- The head checks of step 2 apply to a record with a diff only (a reply-only record pushes
+  nothing, so a moved head cannot make it wrong).
+- The prompt answers are exactly ``y`` or ``yes`` (after trimming), nothing else.
+
+Seams owned by later issues; the command stops, with exit 1 ``internal``, at the first one:
+TODO(#33): the commit message procedure (the prompt shows the stored message as it is) and the
+commit; TODO(#34): ``commit_shas``, the push, ``resume_pushing`` and per-host credentials;
+TODO(#35): the Replies loop (a late-landed push of step 2 and a record in ``pushed`` stop there);
+TODO(#37): the ``pre-push`` hooks, the ``post-attention`` hook ``remote_moved`` and the audit of
+``push``. ``confirm`` runs no finalizer: a record exists only for a round that is ``pending``, so
+there is no ``running`` round to finalize.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from dataclasses import dataclass
+from typing import Any, Final
+
+from . import deps, lineage
+from .actor import is_automatic, stdin_is_tty
+from .audit import AuditLog
+from .cleanup import Cleanup
+from .confirmdiff import rebuild
+from .confirmlive import (
+    default_branch,
+    default_branch_refusal,
+    fetch_url,
+    landed,
+    open_replies,
+)
+from .detect import CommentRead, PrFacts, read_pr_comments, read_pr_facts
+from .errors import CliError
+from .gateway import Gateway
+from .output import PROG, Context, Outcome, sanitize_line, warn
+from .pending import Record, get_record, read_text, resolve_record_id
+from .recordend import end_record, note_moved
+from .recordstate import Refuse, dispatch
+from .recordview import render_record
+from .store import Lease, Store, cas_update, pr_digest, pr_lease_key
+from .validate import child_env
+
+PR_LEASE_WAIT: Final = 30.0
+MAX_ANSWER_BYTES: Final = 64
+NOT_BY_RESULT: Final = ("tool_missing", "tool_too_old", "version_skew")
+NEXT_ISSUES: Final = "commit (#33), push (#34) and replies (#35)"
+
+
+# ---- small helpers ----------------------------------------------------------------------------
+
+
+def _store(ctx: Context) -> Store:
+    if ctx.store is None:
+        raise CliError("not_found", "no pending record matches")
+    return ctx.store
+
+
+def _find(store: Store, text: str) -> Record:
+    record = get_record(store.conn, resolve_record_id(store.conn, text))
+    if record is None:
+        raise CliError("not_found", "no pending record matches")
+    return record
+
+
+def _refusal(record: Record, reason: str) -> CliError:
+    return CliError(
+        "refused",
+        f"the pending record is {record.state}",
+        reason=reason,
+        details={"pending_id": record.id, "state": record.state},
+    )
+
+
+def _audit_refusal(ctx: Context, record: Record, error: CliError) -> None:
+    """One human-decision record for a refusal or a decline (like ``reject``)."""
+    audit: AuditLog | None = ctx.audit
+    if audit is None or error.code not in ("refused", "confirmation_required"):
+        return
+    result: dict[str, object] = {"status": "refused", "exit_code": error.exit_code}
+    if error.reason is not None:
+        result["reason"] = error.reason
+    audit.decision(
+        "confirm", record.pr, result, inputs={"pending_id": record.id, "round": record.round}
+    )
+
+
+def _gateway(ctx: Context) -> Gateway:
+    settings = ctx.settings
+    if settings is None:
+        raise CliError("internal", "confirm ran without a config")
+    tokens = {c.token_env for c in settings.hosts.values() if c.token_env}
+    return Gateway(child_env(dict(os.environ), tokens))
+
+
+def _cleaner(ctx: Context, store: Store, gateway: Gateway) -> Cleanup:
+    return Cleanup(store, gateway.wtctl, ctx.log)
+
+
+def _now(store: Store) -> float:
+    return float(store.clock.now().timestamp())
+
+
+def _result(
+    record: Record, ctx: Context, *, dry_run: bool, error: CliError | None
+) -> dict[str, Any]:
+    replies = [
+        {
+            "comment_id": r.comment_id,
+            "status": r.status,
+            "status_reason": r.status_reason,
+            "threaded": r.threaded,
+        }
+        for r in record.replies
+    ]
+    doc: dict[str, Any] = {
+        "dry_run": dry_run,
+        "pending_id": record.id,
+        "pr": record.pr,
+        "state": record.state,
+        "pushed": record.commit_sha is not None,
+        "commit_sha": record.commit_sha,
+        "replies": replies,
+        "replies_posted": sum(1 for r in record.replies if r.status == "posted"),
+        "replies_skipped": sum(1 for r in record.replies if r.status == "skipped"),
+        "threads_resolved": 0,
+        "decision_ids": list(ctx.decision_ids),
+    }
+    if error is not None:
+        doc["error"] = error.body()
+    return doc
+
+
+# ---- entry ------------------------------------------------------------------------------------
+
+
+def handle(ctx: Context, args: argparse.Namespace) -> Outcome:
+    store = _store(ctx)
+    record = _find(store, args.id)
+    try:
+        return _run(ctx, args, store, record)
+    except CliError as error:
+        if error.exit_code != 12 or error.code in NOT_BY_RESULT:
+            raise
+        # exit 12 prints the result object with the envelope's inner object (Error envelope)
+        again = get_record(store.conn, record.id) or record
+        warn(f"{PROG}: error: {error.code}: {sanitize_line(error.message)}\n")
+        doc = _result(again, ctx, dry_run=ctx.dry_run, error=error)
+        return Outcome(doc, "", exit_code=12)
+
+
+def _gate(ctx: Context, record: Record) -> str:
+    """The state table's answer and the human gate; nothing changes before both pass."""
+    try:
+        cell = dispatch(record.state, "confirm")
+        if isinstance(cell, Refuse):
+            raise _refusal(record, cell.reason)
+        action = getattr(cell, "action", None)
+        if not isinstance(action, str):
+            raise CliError("internal", "the record table has no confirm action here")
+        if is_automatic(ctx.actor):
+            raise CliError(
+                "confirmation_required",
+                "confirm needs a human actor (a terminal, or --yes --actor human:<user>)",
+            )
+        if not ctx.dry_run and not ctx.yes and not stdin_is_tty():
+            raise CliError(
+                "confirmation_required",
+                "confirm asks on a terminal; without one pass --yes --actor human:<user>",
+            )
+    except CliError as error:
+        _audit_refusal(ctx, record, error)
+        raise
+    return action
+
+
+def _run(ctx: Context, args: argparse.Namespace, store: Store, record: Record) -> Outcome:
+    action = _gate(ctx, record)
+    gateway = _gateway(ctx)
+    deps.require(gateway, "forgectl", "wtctl", "agent-spawn")
+    if ctx.dry_run:
+        return _dry_run(ctx, args, store, gateway, record, action)
+    lease = store.acquire(
+        pr_lease_key(pr_digest(record.pr)),
+        wait=PR_LEASE_WAIT,
+        contended="busy",
+        on_event=ctx.log.lease_callback() if ctx.log is not None else None,
+    )
+    try:
+        return _locked(ctx, args, store, lease, gateway, record.id)
+    finally:
+        lease.release()
+
+
+# ---- step 1 -----------------------------------------------------------------------------------
+
+
+def _check_expect(args: argparse.Namespace, record: Record) -> None:
+    expect = getattr(args, "expect", None)
+    if expect is not None and expect != record.content_sha256:
+        raise CliError(
+            "refused",
+            "the record is not what --expect named",
+            reason="diff_changed",
+            details={"cause": "expect_mismatch"},
+        )
+
+
+def _expired(record: Record, now: float) -> bool:
+    return now >= record.expires_at
+
+
+def _ask(shown: str) -> bool:
+    """Print what will happen and ask once; True only for ``y`` or ``yes``. The text goes to
+    stderr (stdout stays the result), the answer is read from stdin, bounded."""
+    try:
+        sys.stderr.write(shown + "\nConfirm and push? [y/N] ")
+        sys.stderr.flush()
+        line = sys.stdin.readline(MAX_ANSWER_BYTES)
+    except (OSError, ValueError, AttributeError):
+        return False
+    return line.strip() in ("y", "yes")
+
+
+def _locked(
+    ctx: Context, args: argparse.Namespace, store: Store, lease: Lease, gateway: Gateway,
+    record_id: str,
+) -> Outcome:  # fmt: skip
+    state = store.source
+    if state is None:
+        raise CliError("internal", "no state directory to read the stored files from")
+    record = _find(store, record_id)  # again, under the lease
+    action = _gate(ctx, record)
+    cleaner = _cleaner(ctx, store, gateway)
+    try:
+        if action != "full_order":
+            # TODO(#34): resume_pushing (a record in pushing); TODO(#35): resume at Replies
+            raise CliError("internal", f"confirm of a {record.state} record needs {NEXT_ISSUES}")
+        if _expired(record, _now(store)):
+            end_record(lease, record.id, "expired", log=ctx.log, cleanup=cleaner)
+            raise _refusal_expired(record)
+        _check_expect(args, record)
+        text = read_text(state, record)  # a stored file that differs is state_unsafe
+        if not ctx.yes:
+            if not _ask(render_record(record, text).human):
+                raise CliError("confirmation_required", "declined: nothing was changed")
+        live = _live_reads(ctx, lease, gateway, state.path, record, dry_run=False, cleaner=cleaner)
+        # step 3. TODO(#37): the pre-push hooks run here (--override-escalation counts)
+        if live.landed is not None:
+            # TODO(#35): continue at Replies
+            raise CliError("internal", f"the push landed; replies need {NEXT_ISSUES}")
+        if record.diff_sha256 is not None:
+            settings = ctx.settings
+            assert settings is not None
+            config_dir = os.fspath((ctx.config or _default_config()).parent)
+            rebuild(
+                gateway=gateway, cleaner=cleaner, lease=lease, state=state, settings=settings,
+                config_dir=config_dir, record=record, text=text,
+                allow_sensitive=bool(getattr(args, "allow_sensitive", False)), now=_now(store),
+            )  # fmt: skip
+        # TODO(#33): the commit; TODO(#34): commit_shas and the push; TODO(#35): the replies
+        raise CliError("internal", f"checks passed; confirm needs {NEXT_ISSUES}")
+    except CliError as error:
+        _audit_refusal(ctx, record, error)
+        raise
+
+
+def _default_config() -> Any:
+    from .config import default_config_path
+
+    return default_config_path()
+
+
+def _refusal_expired(record: Record) -> CliError:
+    return _refusal(record, "expired")
+
+
+# ---- step 2 -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Live:
+    facts: PrFacts
+    landed: str | None
+    comments: CommentRead | None
+    default: str | None
+
+
+def _live_reads(
+    ctx: Context, lease: Lease | None, gateway: Gateway, state_dir: Any, record: Record, *,
+    dry_run: bool, cleaner: Cleanup,
+) -> Live:  # fmt: skip
+    """Step 2. Reads only, except for the three irreversible outcomes it decides under the PR's
+    lease: ``closed`` (``end_record``), a late-landed push (``pushed``) and a new moved head."""
+    facts = read_pr_facts(gateway, record.pr)
+    if facts.state != "open":
+        if not dry_run and lease is not None:
+            end_record(lease, record.id, "closed", log=ctx.log, cleanup=cleaner)
+        raise CliError("refused", "the PR is closed or merged", reason="pr_closed")
+    if facts.is_fork:
+        raise CliError(
+            "refused", "the PR's head is in a fork", reason="ineligible",
+            details={"reason": "fork_pr"},
+        )  # fmt: skip
+    default: str | None = None
+    landed_sha: str | None = None
+    if record.diff_sha256 is not None:
+        url = fetch_url(gateway, record.repo)
+        default = default_branch(gateway, state_dir, url)
+        refusal = default_branch_refusal(default, facts.head_ref, record.head_ref)
+        if refusal is not None:
+            raise refusal
+        if facts.head_ref != record.head_ref:
+            raise CliError(
+                "refused", "the PR's head ref is not the recorded one", reason="remote_moved",
+                details={"cause": "head_ref"},
+            )  # fmt: skip
+        if facts.head_sha != record.head_sha:
+            landed_sha = landed(gateway, record, facts.head_sha) if record.commit_shas else None
+            if landed_sha is None:
+                if not dry_run and lease is not None:
+                    note_moved(lease, record.id, facts.head_sha)  # TODO(#37): post-attention
+                raise CliError(
+                    "refused", "the PR head moved since the round", reason="remote_moved",
+                    details={"head_sha": facts.head_sha},
+                )  # fmt: skip
+            if not dry_run and lease is not None:
+                _record_landed(ctx, lease, record, landed_sha)
+    comments: CommentRead | None = None
+    if landed_sha is None and open_replies(record).any:
+        comments = read_pr_comments(gateway, record.pr)  # for Replies (#35)
+    return Live(facts, landed_sha, comments, default)
+
+
+def _record_landed(ctx: Context, lease: Lease, record: Record, sha: str) -> None:
+    """``pending`` to ``pushed`` for a late push of ours, with the lineage switch, in one
+    transaction (Record, Transitions)."""
+    now = _now(lease.store)
+    with lease.transaction() as conn:
+        current = get_record(conn, record.id)
+        if current is None or current.state != "pending":
+            raise CliError("internal", "the pending record changed under the lease")
+        if not cas_update(
+            conn, "records", "id", current.id, current.rev,
+            {"state": "pushed", "commit_sha": sha}, where={"state": "pending"},
+        ):  # fmt: skip
+            raise CliError("internal", "the pending record changed under the lease")
+        found = conn.execute("SELECT agent_id FROM rounds WHERE id = ?", (record.round,)).fetchone()
+        fork = lineage.get_fork(conn, found[0]) if found and found[0] else None
+        if fork is not None and fork.state in ("round", "base"):
+            lineage.switch_base(conn, record.round, now=now)
+    if ctx.log is not None:
+        ctx.log.emit(
+            "pending_state",
+            {"pending": record.id, "from": "pending", "to": "pushed", "reason": "landed"},
+        )
+
+
+# ---- dry run ----------------------------------------------------------------------------------
+
+
+def _dry_run(
+    ctx: Context, args: argparse.Namespace, store: Store, gateway: Gateway, record: Record,
+    action: str,
+) -> Outcome:  # fmt: skip
+    """Steps 1 and 2 with reads only: no lease, no write, no prompt, no hook."""
+    state = store.source
+    if state is None:
+        raise CliError("internal", "no state directory to read the stored files from")
+    plan: list[str] = []
+    if action != "full_order":
+        plan.append(f"resume a {record.state} record (needs {NEXT_ISSUES})")
+    else:
+        if _expired(record, _now(store)):
+            raise _refusal_expired(record)
+        _check_expect(args, record)
+        read_text(state, record)
+        plan.append("preconditions: ok")
+        cleaner = _cleaner(ctx, store, gateway)
+        live = _live_reads(ctx, None, gateway, state.path, record, dry_run=True, cleaner=cleaner)
+        plan.append(f"live reads: ok (PR open, head {live.facts.head_sha[:12]})")
+        if live.landed is not None:
+            plan.append(f"a push of this record landed ({live.landed[:12]}): record pushed")
+        elif record.diff_sha256 is not None:
+            plan += [
+                "pre-push hooks",
+                "clean checkout, recomputed diff and flags check",
+                "commit and push",
+            ]
+        n = len(record.replies)
+        plan.append(f"post {n} repl{'y' if n == 1 else 'ies'}")
+    text = "".join(sanitize_line(f"{record.id}: would {step}") + "\n" for step in plan)
+    return Outcome(_result(record, ctx, dry_run=True, error=None), text)
