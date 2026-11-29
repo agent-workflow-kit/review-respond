@@ -109,9 +109,12 @@ def _label_value(items: object, key: str) -> str | None:
 
 
 def format_duration(value: timedelta) -> str:
-    """A duration in the config grammar (whole seconds, else milliseconds)."""
+    """A duration in the config grammar, in the largest unit that holds it exactly."""
     ms = round(value.total_seconds() * 1000)
-    return f"{ms // 1000}s" if ms % 1000 == 0 else f"{ms}ms"
+    for unit, size in (("d", 86_400_000), ("h", 3_600_000), ("m", 60_000), ("s", 1000)):
+        if ms % size == 0:
+            return f"{ms // size}{unit}" if ms else "0"
+    return f"{ms}ms"
 
 
 class _Prune:
