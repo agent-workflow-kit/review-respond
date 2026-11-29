@@ -107,7 +107,7 @@ Every verified item becomes a `live` or process regression test (Test strategy);
 | `hooks.py` | hook running and the outbox |
 | `audit.py` | `audit.jsonl` and `log.jsonl` |
 | `cron.py` | the managed crontab block |
-| `plugin/` | the bundled plugin (skill, reference marker) |
+| `plugin/` | the bundled plugin (the skill; its marker string is kept equal to `job.SKILL_MARKER`) |
 
 ## Data model
 
