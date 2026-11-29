@@ -321,3 +321,28 @@ def test_a_state_unsafe_store_failure_propagates_and_does_not_end_the_round_diff
     prepare(scene, good_artifact())
     assert scene.job() != 0
     assert scene.round()["failure_reason"] != "diff_failed"
+
+
+@pytest.mark.parametrize("kind", ["lease_timeout", "busy", "busy_database", "not_found"])
+def test_a_contention_store_failure_propagates_and_does_not_end_the_round(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    from review_respond import job as job_mod
+    from review_respond import store as store_mod
+    from review_respond.errors import CliError
+
+    errors: dict[str, CliError] = {
+        "lease_timeout": CliError("lease_timeout", "simulated"),
+        "busy": CliError("refused", "simulated", reason="busy"),
+        "busy_database": store_mod._busy_error(),  # pyright: ignore[reportPrivateUsage]
+        "not_found": CliError("not_found", "simulated"),
+    }
+
+    def boom(*args: Any, **kw: Any) -> None:
+        raise errors[kind]
+
+    monkeypatch.setattr(job_mod, "store_files", boom)
+    prepare(scene, good_artifact())
+    assert scene.job() != 0
+    row = scene.round()
+    assert row["failure_reason"] != "diff_failed"

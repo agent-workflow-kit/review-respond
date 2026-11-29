@@ -84,6 +84,7 @@ from .store import (
     Lease,
     StateDir,
     Store,
+    is_contention_error,
     pr_digest,
     pr_lease_key,
     round_lease_key,
@@ -255,7 +256,12 @@ def _is_store_failure(exc: BaseException) -> bool:
     """A failure of writing the record that is the round's own (disk, database, a lower-level
     error), not the loss of the lease, an unsafe state or a newer database."""
     if isinstance(exc, CliError):
-        return exc.code not in ("state_unsafe", "lease_lost", "version_skew")
+        return exc.code not in (
+            "state_unsafe",
+            "lease_lost",
+            "version_skew",
+            "not_found",
+        ) and not is_contention_error(exc)
     return isinstance(exc, OSError | sqlite3.Error)
 
 

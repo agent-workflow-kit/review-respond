@@ -1528,6 +1528,11 @@ def _is_busy_error(error: CliError) -> bool:
     return isinstance(error, _BusyError)
 
 
+def is_contention_error(error: CliError) -> bool:
+    """Transient contention: a busy database or a busy/timed-out lease. Worth retrying later."""
+    return _is_busy_error(error) or error.code in ("lease_timeout", "refused")
+
+
 def _lease_lost(key: str) -> CliError:
     return CliError("lease_lost", f"the {key} lease was lost; this command stops without writing")
 
