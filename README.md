@@ -94,12 +94,12 @@ Per the interface, a finished round becomes a pending confirmation that you revi
 review-respond pending
 review-respond show <pending id>
 review-respond confirm <id> [--expect SHA]   # planned (alias: approve)
-review-respond edit <id> [--reply COMMENT_ID --body-file F] [--message-file F]   # planned
-review-respond drop-reply <id> <comment_id>  # planned
-review-respond reject <id> [--redo]          # planned
+review-respond edit <id> [--reply COMMENT_ID --body-file F] [--message-file F]
+review-respond drop-reply <id> <comment_id>
+review-respond reject <id> [--redo]
 ```
 
-You read the diff, the commit message and each reply (shown sanitized and marked agent-written), optionally edit or drop replies, then `confirm`. In this version a round that ends successfully becomes a pending record you can list (`pending`) and read (`show`); none of the commands marked planned exist yet (see the [open issues](https://github.com/agent-workflow-kit/review-respond/issues)), so nothing is committed, pushed or posted. Use `list`, `show`, `pending` and `stop` to observe rounds. Once the planned commands land, `confirm` needs a human actor (a terminal, or `--yes --actor human:<user>`) and exits 13 otherwise.
+You read the diff, the commit message and each reply (shown sanitized and marked agent-written), optionally edit or drop replies, then `confirm`. In this version a round that ends successfully becomes a pending record you can list (`pending`) and read (`show`); none of the commands marked planned exist yet (see the [open issues](https://github.com/agent-workflow-kit/review-respond/issues)), so nothing is committed, pushed or posted. You can already `edit` a reply or the commit message, `drop-reply` and `reject` (`--redo` makes the comments unhandled again for one more round); `edit` and `drop-reply` need a human actor (exit 13 otherwise). Once `confirm` lands it needs a human actor (a terminal, or `--yes --actor human:<user>`) and exits 13 otherwise.
 
 ## Commands
 
@@ -113,6 +113,9 @@ review-respond respond <pr> [--force] [--include-existing] [--note-file F] [--sk
 review-respond list [--state S] [--repo ID] [--waiting]
 review-respond show <pr | round id | pending id>
 review-respond pending
+review-respond reject <id> [--redo]
+review-respond edit <id> [--reply COMMENT_ID --body-file F] [--message-file F]
+review-respond drop-reply <id> <comment_id>
 review-respond stop <round>
 review-respond cron install|uninstall
 review-respond validate
@@ -122,9 +125,6 @@ Planned, not yet implemented (each exits 1 `internal` with a clear message today
 
 ```text
 review-respond confirm <id> [--allow-sensitive] [--expect SHA] [--override-escalation]  (alias: approve)
-review-respond reject <id> [--redo]
-review-respond edit <id> [--reply COMMENT_ID --body-file F] [--message-file F]
-review-respond drop-reply <id> <comment_id>
 review-respond export
 review-respond prune
 ```

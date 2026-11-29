@@ -22,6 +22,7 @@ from .durations import parse_duration, parse_since
 from .errors import CliError, error_envelope
 from .job import handle as handle_job
 from .output import PROG, Context, Outcome, emit, sanitize_line, warn
+from .recordcmd import handle_drop_reply, handle_edit, handle_reject
 from .recordview import handle_pending
 from .respond import handle as handle_respond
 from .stop import handle as handle_stop
@@ -42,8 +43,11 @@ HANDLERS: dict[str, Handler] = {
     "_job": handle_job,
     "check": handle_check,
     "cron": handle_cron,
+    "drop-reply": handle_drop_reply,
+    "edit": handle_edit,
     "list": handle_list,
     "pending": handle_pending,
+    "reject": handle_reject,
     "respond": handle_respond,
     "show": handle_show,
     "stop": handle_stop,
