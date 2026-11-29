@@ -737,26 +737,85 @@ def test_a_pass_stops_when_its_time_budget_is_spent(
 ) -> None:
     wts = many(env, 3)
     clock = [0.0]
+    monkeypatch.setattr(cleanup_mod, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(cleanup_mod, "PR_BUDGET", 5.0)
 
-    def tick() -> float:
-        clock[0] += 1.0  # one second per reading: the start and one check per throwaway
-        return clock[0]
+    def slow_remove(wt: str) -> Result:
+        clock[0] += 2.0  # each call takes two seconds: 4 s per throwaway
+        return res(20, wt_error("in_use", "in_use"))
 
-    monkeypatch.setattr(cleanup_mod, "_monotonic", tick)
-    monkeypatch.setattr(cleanup_mod, "PR_BUDGET", 2.5)
-    stub = StubWtctl(store, on_remove=lambda wt: res(20, wt_error("in_use", "in_use")))
+    def slow_show(wt: str) -> Result:
+        clock[0] += 2.0
+        (rid,) = store.conn.execute(
+            "SELECT id FROM rounds WHERE throwaway_id = ?", (wt,)
+        ).fetchone()
+        return res(0, record(wt, rid))
+
+    stub = StubWtctl(store, on_show=slow_show, on_remove=slow_remove)
     cleaner.wtctl = stub  # type: ignore[assignment]
     assert env.lease is not None
     cleaner.run_pr(env.lease, env.pr)
-    assert len(stub.of("show")) == 2 and len(rows(store)) == 2  # the third waits, still pending
+    # the first throwaway ends at 4 s; the second starts with 1 s left, its show ends at 6 s and
+    # no remove is started
+    assert len(stub.of("show")) == 2 and len(stub.of("remove")) == 1
     clock[0] = 0.0
     cleaner.run_pr(env.lease, env.pr)
     third = next(wt for wt in wts if wt not in {c for c in stub.of("show")[:2]})
-    assert stub.of("show")[2] == third  # the next pass starts with the one never looked at
+    assert third in stub.of("show")[2:]  # the one never looked at is reached in the next pass
 
 
-def test_the_cleanup_budget_is_fifteen_seconds_and_each_call_ten() -> None:
-    assert (cleanup_mod.PR_BUDGET, cleanup_mod.CALL_TIMEOUT) == (15.0, 10.0)
+def test_the_cleanup_budget_is_twelve_seconds_and_each_call_ten() -> None:
+    assert (cleanup_mod.PR_BUDGET, cleanup_mod.CALL_TIMEOUT) == (12.0, 10.0)
+
+
+def test_each_call_gets_no_more_time_than_the_budget_has_left(
+    env: Env, store: Store, cleaner: Cleanup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    many(env, 3)
+    clock = [0.0]
+    monkeypatch.setattr(cleanup_mod, "_monotonic", lambda: clock[0])
+
+    def show(wt: str) -> Result:
+        clock[0] += 9.0  # a slow answer: 3 s of the budget are left for the remove
+        (rid,) = store.conn.execute(
+            "SELECT id FROM rounds WHERE throwaway_id = ?", (wt,)
+        ).fetchone()
+        return res(0, record(wt, rid))
+
+    def remove(wt: str) -> Result:
+        clock[0] += stub.calls[-1][2]["timeout"]  # the call takes all it is given
+        return res(-15, None, timed_out=True)
+
+    stub = StubWtctl(store, on_show=show, on_remove=remove)
+    cleaner.wtctl = stub  # type: ignore[assignment]
+    assert env.lease is not None
+    cleaner.run_pr(env.lease, env.pr)
+    assert stub.calls[0][2] == {"timeout": 10.0}  # a fresh budget: the usual call timeout
+    assert stub.calls[1][2]["timeout"] == pytest.approx(3.0)  # what the budget has left
+    assert clock[0] <= cleanup_mod.PR_BUDGET + 0.5  # the whole pass stays inside the budget
+
+
+def test_a_budget_spent_between_show_and_remove_leaves_the_throwaway_pending(
+    env: Env, store: Store, cleaner: Cleanup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    many(env, 2)
+    clock = [0.0]
+    monkeypatch.setattr(cleanup_mod, "_monotonic", lambda: clock[0])
+
+    def show(wt: str) -> Result:
+        clock[0] += 11.5  # less than a second is left
+        (rid,) = store.conn.execute(
+            "SELECT id FROM rounds WHERE throwaway_id = ?", (wt,)
+        ).fetchone()
+        return res(0, record(wt, rid))
+
+    stub = StubWtctl(store, on_show=show)
+    cleaner.wtctl = stub  # type: ignore[assignment]
+    assert env.lease is not None
+    report = cleaner.run_pr(env.lease, env.pr)
+    assert len(stub.of("show")) == 1 and stub.of("remove") == []  # the pass ends, nothing removed
+    assert report.failed == [] and rows(store) == {}  # not a failure: no row, no warning
+    assert warnings(store) == []
 
 
 def test_a_hung_show_ends_the_pass_after_one_timeout(

@@ -48,7 +48,8 @@ class Fakes:
         self.root = root
         self.bin_dir = root / "bin"
         self.state_dir = root / "state"
-        # (tool, command) pairs a scene's ``fallback=True`` entries may answer; None: not checked
+        # (tool, command) pairs a scene's ``fallback=True`` hits may be for;
+        # ``assert_clean`` fails on a recorded fallback hit outside it. None: not checked
         self.expected_fallbacks: frozenset[tuple[str, str]] | None = None
         self.install()
 
@@ -195,7 +196,7 @@ class Fakes:
 
     def fallback_hits(self) -> list[Call]:
         """The calls a ``fallback=True`` entry answered (a scene's defaults for calls a test does
-        not care about)."""
+        not care about), as recorded; it says nothing about calls no entry answered."""
         return [c for c in self.calls() if c.fallback]
 
     def violations(self) -> list[dict[str, Any]]:

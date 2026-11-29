@@ -164,8 +164,10 @@ def script_cleanup_fallbacks(fakes: Fakes, rid: str) -> None:
     ``tests/test_check_cleanup.py`` test the cleanup; here it is only allowed to find nothing."""
     from tests.harness.throwaways import list_doc, record, removed
 
-    # The only commands a fallback may answer (``Fakes.assert_clean`` checks it at teardown, and
-    # the matches below make every other call fail loudly as unscripted).
+    # ``Fakes.assert_clean`` fails the test when a fallback answers a command outside this set.
+    # That is all it guarantees: fallback hits are recorded, and the entries below (with their
+    # ``match`` clauses) can only be answered for this throwaway id and this fork id; any other
+    # call is unscripted and fails loudly. It does not detect scripts a scene is missing.
     fakes.expected_fallbacks = frozenset(
         {("wtctl", "show"), ("wtctl", "remove"), ("wtctl", "list"), ("agent-spawn", "teardown")}
     )

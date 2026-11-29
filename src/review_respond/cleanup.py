@@ -62,8 +62,13 @@ from .store import Lease, pass_lease_key, pr_digest, pr_lease_key
 
 ACTOR: Final = lineage.ACTOR
 STUCK_AFTER: Final = 3
-PR_BUDGET: Final = 15.0  # seconds one ``run_pr`` may spend on throwaways while it holds the lease
-CALL_TIMEOUT: Final = 10.0  # seconds one cleanup ``wtctl show`` or ``remove`` may take
+# Seconds one ``run_pr`` may spend on throwaways while it holds the lease. Every wtctl call is
+# cut off at the budget that is left, so the pass ends within PR_BUDGET (plus the bookkeeping of
+# the call that ended it) and, with ``_mark_forks``, well inside the 30 s that ``respond`` and
+# ``stop`` wait for the lease.
+PR_BUDGET: Final = 12.0
+CALL_TIMEOUT: Final = 10.0  # seconds one cleanup ``wtctl show`` or ``remove`` may take at most
+MIN_CALL: Final = 1.0  # a call is not started with less budget than this left
 MAX_PER_PR: Final = 20  # throwaways looked at per PR and pass
 MAX_SWEPT: Final = 200  # temp files looked at per directory and pass
 MAX_LISTED: Final = 500  # wtctl records looked at per pass
@@ -123,6 +128,7 @@ class Cleanup:
         self.store = store
         self.wtctl = wtctl
         self.log = log
+        self._started = 0.0  # the clock reading at the start of the PR pass in progress
 
     # -- helpers -------------------------------------------------------------------------------
 
@@ -193,7 +199,7 @@ class Cleanup:
 
     def _remove_throwaways(self, lease: Lease, pr: str, report: Report) -> None:
         conn: sqlite3.Connection = self.store.conn
-        started = _monotonic()
+        self._started = _monotonic()
         # TODO(#29): re-verify: terminal round implies terminal record (pushing/pending record
         # keeps the round pending); #29 must end the record and settle the round in one
         # transaction and re-check this selection.
@@ -209,11 +215,19 @@ class Cleanup:
             (pr, MAX_PER_PR),
         ).fetchall()
         for round_id, wt in found:
-            if _monotonic() - started >= PR_BUDGET:
+            if self._call_timeout() is None:
                 return  # the rest stays pending for the next pass (the lease is not held long)
             lease.renew()
             if self._one(lease, pr, round_id, wt, report):
                 return  # a wtctl call timed out: one timeout per pass, not one per throwaway
+
+    def _call_timeout(self) -> float | None:
+        """The timeout of the next wtctl call: the call limit, cut to what the pass budget has
+        left; None when less than ``MIN_CALL`` is left (no call is started)."""
+        left = PR_BUDGET - (_monotonic() - self._started)
+        if left < MIN_CALL:
+            return None
+        return min(CALL_TIMEOUT, left)
 
     def _row(self, wt: str) -> tuple[str, str, int, float | None] | None:
         row = self.store.conn.execute(
@@ -287,7 +301,10 @@ class Cleanup:
             self._finish(lease, round_id, wt, "skipped")
             report.skipped.append(wt)
             return False
-        verdict = self._look(wt, round_id)
+        timeout = self._call_timeout()
+        if timeout is None:
+            return True  # the budget is spent: pending, not a failure
+        verdict = self._look(wt, round_id, timeout)
         if verdict in ("unreadable", "timeout"):
             report.failed.append(wt)
             self._warn("throwaway_unreadable", wt, pr=pr)
@@ -306,7 +323,10 @@ class Cleanup:
         lease.renew()
         if lease.lost:
             raise CliError("lease_lost", f"the {lease.key} lease was lost; cleanup stops")
-        outcome = self._remove(wt)
+        timeout = self._call_timeout()
+        if timeout is None:
+            return True  # the budget went on the show: the removal waits for the next pass
+        outcome = self._remove(wt, timeout)
         lease.renew()
         if outcome == "removed":
             self._finish(lease, round_id, wt, "removed")
@@ -320,12 +340,12 @@ class Cleanup:
         self._not_done(lease, round_id, wt)
         return outcome == "timeout"
 
-    def _look(self, wt: str, round_id: str) -> str:
+    def _look(self, wt: str, round_id: str, timeout: float) -> str:
         """``ours`` (remove it), ``gone``, ``foreign`` (a well-formed record that is not this
         round's throwaway), ``unreadable`` (nothing is decided) or ``timeout`` (unreadable, and
         wtctl did not answer in time)."""
         try:
-            result = self.wtctl.show(wt, timeout=CALL_TIMEOUT)
+            result = self.wtctl.show(wt, timeout=timeout)
         except GatewayError:
             return "unreadable"
         if result.timed_out:
@@ -348,10 +368,10 @@ class Cleanup:
             return "foreign"
         return "ours"
 
-    def _remove(self, wt: str) -> str:
+    def _remove(self, wt: str, timeout: float) -> str:
         """``removed``, ``in_use`` or the failure key for the warning."""
         try:
-            result = self.wtctl.remove(wt, actor=ACTOR, timeout=CALL_TIMEOUT)
+            result = self.wtctl.remove(wt, actor=ACTOR, timeout=timeout)
         except GatewayError:
             return "gateway"
         if result.timed_out:
