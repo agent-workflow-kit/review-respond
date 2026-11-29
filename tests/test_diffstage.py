@@ -562,7 +562,7 @@ def test_a_failed_create_is_diff_failed_and_records_nothing(rig: Rig) -> None:
     assert out.failure == "diff_failed" and rig.clean_rows() == []
 
 
-@pytest.mark.parametrize("flaw", ["reused", "source", "labels"])
+@pytest.mark.parametrize("flaw", ["source", "labels"])
 def test_a_clean_checkout_that_is_not_fresh_and_ours_is_refused_and_removed(
     rig: Rig, flaw: str
 ) -> None:

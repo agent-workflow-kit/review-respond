@@ -26,10 +26,10 @@ from typing import Any
 from review_respond.artifact import path_problem
 from review_respond.gateway import Result
 from tests.harness import schemas
+from tests.harness.plugin import World
 from tests.harness.throwaways import record as wt_record
 from tests.harness.throwaways import removed as removed_doc
 from tests.hgit_support import plain_git
-from tests.harness.plugin import World
 
 MAX_FILE_BYTES = 1024 * 1024
 
