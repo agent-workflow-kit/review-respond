@@ -123,6 +123,16 @@ def test_decision_ids_merge_and_dedupe(state: StateDir) -> None:
     assert only["decision_id"] == ["a", "hook-1"]
 
 
+def test_over_the_cap_the_records_ids_are_kept_first_and_the_commands_dropped_first(
+    state: StateDir,
+) -> None:
+    own = [f"c{i}" for i in range(5)]
+    record = [f"r{i}" for i in range(14)]
+    audit_of(state, decision_ids=own).decision("confirm", PR, {"status": "ok"}, decision_ids=record)
+    (only,) = records(state.path / "audit.jsonl")
+    assert only["decision_id"] == [*record, "c0", "c1"]
+
+
 def test_timestamp_is_utc_microseconds(state: StateDir) -> None:
     clock = FakeClock(datetime(2026, 3, 4, 5, 6, 7, 89, tzinfo=UTC))
     audit = AuditLog(JsonlFile(state, "audit.jsonl"), actor="auto:x", clock=clock)

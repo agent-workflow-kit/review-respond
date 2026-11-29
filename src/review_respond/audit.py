@@ -536,6 +536,10 @@ class AuditLog:
         # distinct ids, the log's own first; a record that carries more than the schema allows
         # keeps the first ones (a write must not fail for it: the push step writes after sending)
         ids = self._ids([*self._decision_ids, *decision_ids], cap=True)
+        if len({*self._decision_ids, *decision_ids}) > MAX_DECISION_IDS:
+            # over the cap the ids that justify the record (the hooks' own) stay and the
+            # command's --decision-id values go first
+            ids = self._ids([*decision_ids, *self._decision_ids], cap=True)
         merged = self._defaults | _check_fields(dict(inputs or {}), {}, _INPUT_CHECKS, "inputs")
         checked_result: dict[str, object] | None = None
         if result is not None:

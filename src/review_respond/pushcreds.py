@@ -23,7 +23,7 @@ from typing import Any, Final
 from urllib.parse import urlsplit
 
 from . import hgit
-from .config import HostCredential
+from .config import ConfigError, HostCredential
 from .errors import CliError
 from .gateway import GatewayError
 
@@ -73,10 +73,21 @@ class Credentials:
     ) -> None:
         self._gateway = gateway
         # keyed by hostname: a ``host:port`` key loses its port (the port is ignored); two keys
-        # that differ only by port resolve deterministically, the first in sorted order wins
+        # that reduce to one hostname must carry the same credentials, else the config is invalid
         self._hosts: dict[str, HostCredential] = {}
+        first: dict[str, str] = {}
         for name in sorted(hosts, key=str.casefold):
-            self._hosts.setdefault(_bare_host(name), hosts[name])
+            bare = _bare_host(name)
+            known = self._hosts.get(bare)
+            if known is None:
+                self._hosts[bare] = hosts[name]
+                first[bare] = name
+            elif known != hosts[name]:
+                raise ConfigError(
+                    None, f"hosts.{name}",
+                    f"has other credentials than hosts.{first[bare]}, "
+                    "which names the same host (the port is ignored)",
+                ).to_cli_error()  # fmt: skip
         self._environ = environ
         self._cache: dict[str, str] = {}
 

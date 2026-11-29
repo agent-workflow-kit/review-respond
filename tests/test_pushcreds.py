@@ -150,12 +150,23 @@ def test_a_host_key_with_a_port_matches_the_url_with_and_without_one() -> None:
     assert c.for_url("https://git.example.test/o/r").header is not None
 
 
-def test_two_keys_that_differ_only_by_port_resolve_the_first_in_sorted_order() -> None:
+def test_two_keys_that_reduce_to_one_host_with_different_credentials_are_refused() -> None:
     hosts = {
         "git.example.test:9000": HostCredential(token_env="B"),
         "git.example.test:8443": HostCredential(token_env="A"),
     }
-    c = creds(FakeGateway(), hosts, {"A": TOKEN, "B": "other-token-value"})
+    with pytest.raises(CliError) as err:
+        creds(FakeGateway(), hosts, {"A": TOKEN, "B": "other-token-value"})
+    assert err.value.code == "config_invalid" and "hosts" in err.value.message
+    assert "other-token-value" not in err.value.message
+
+
+def test_two_keys_that_reduce_to_one_host_with_the_same_credentials_are_fine() -> None:
+    hosts = {
+        "git.example.test:9000": HostCredential(token_env="A"),
+        "git.example.test": HostCredential(token_env="A"),
+    }
+    c = creds(FakeGateway(), hosts, {"A": TOKEN})
     assert c.for_url(HTTPS).header == f"Authorization: Basic {BASIC}"
 
 

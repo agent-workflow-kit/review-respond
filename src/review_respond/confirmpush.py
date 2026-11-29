@@ -299,11 +299,18 @@ def _outcome(
             decision_ids=record.decision_ids,
         )  # fmt: skip
     except ValueError as exc:
-        raise _audit_refused(exc) from None
+        raise _audit_refused(exc, landed_sha) from None
 
 
-def _audit_refused(exc: ValueError) -> CliError:
-    return CliError("internal", f"the audit record was refused: {str(exc)[:120]}")
+def _audit_refused(exc: ValueError, landed_sha: str | None = None) -> CliError:
+    why = f"the audit record was refused: {str(exc)[:120]}"
+    if landed_sha is not None:
+        # the push is done and the record is ``pushed``: the operator must not retry
+        why = (
+            f"the push landed and the record is pushed (commit {landed_sha[:12]}), "
+            f"but {why}; do not retry the push"
+        )
+    return CliError("internal", why)
 
 
 def _decided(
@@ -324,7 +331,7 @@ def _decided(
             decision_ids=record.decision_ids,
         )  # fmt: skip
     except ValueError as exc:
-        raise _audit_refused(exc) from None
+        raise _audit_refused(exc, landed_sha) from None
 
 
 # ---- the checkout -----------------------------------------------------------------------------

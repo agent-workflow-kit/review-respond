@@ -413,6 +413,22 @@ def test_the_audit_attempt_is_written_before_the_push_and_carries_the_decision_i
     assert outcome["result"]["status"] == "ok" and outcome["result"]["commit_sha"] == env.sha
 
 
+def test_an_audit_refusal_after_the_push_landed_says_so_and_names_the_commit(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*a: Any, **k: Any) -> None:
+        raise ValueError("decision ids are refused")
+
+    monkeypatch.setattr(env.px.audit, "outcome", refuse)
+    use_fake(monkeypatch, FakeGit(env.sha, [env.base], [OK]))
+    with pytest.raises(CliError) as err:
+        push(env)
+    assert err.value.code == "internal"
+    assert "push landed" in err.value.message and "pushed" in err.value.message
+    assert env.sha[:12] in err.value.message and "do not retry" in err.value.message.lower()
+    assert row(env).state == "pushed"
+
+
 def test_a_failed_attempted_append_pushes_nothing(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
