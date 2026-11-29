@@ -915,7 +915,7 @@ class Job:
     def check_done(self, end: RunEnd, shown: ShownRun | None) -> int:
         """``finish_round`` for a run that ended ``done`` (the finalizer's too): leave a live
         agent to the finalizer, validate the artifact; a failure ends the round, a valid artifact
-        stops here (module docstring: TODO(#28), TODO(#29))."""
+        builds the stored diff (module docstring: TODO(#29) for the record)."""
         outcome = end.outcome
         if outcome is None and shown is not None and shown.last is not None:
             outcome = _text(shown.last.get("outcome"))

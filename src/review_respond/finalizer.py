@@ -22,8 +22,8 @@ the record is confirmed).
 Seams: TODO(#37): the ``post-attention`` ``failed`` / ``job_lost`` / ``escalated`` events of the
 ending transitions (``extra=``); the cleanup of throwaways and forks of an ended round is
 ``cleanup.py`` (#26), which ``check`` runs after the finalizer (``show`` leaves it to the next
-``check``); TODO(#28), TODO(#29): ``Job.check_done`` leaves a round with a valid artifact
-``running`` until the stored diff and the pending record exist.
+``check``); TODO(#29): ``Job.check_done`` builds the stored diff (#28) and leaves a round with a valid
+artifact ``running`` until the pending record exists (the stage runs again on every pass).
 """
 
 from __future__ import annotations
@@ -293,7 +293,7 @@ class Finalizer:
             job.check_done(end, shown)
             state = self._state(row.id)
             if state == "running":
-                self._step(row.id, "left_running")  # TODO(#28), TODO(#29): the diff and record
+                self._step(row.id, "left_running")  # TODO(#29): the record
             elif state == "pending":
                 self._step(row.id, "pending_recorded")
             else:

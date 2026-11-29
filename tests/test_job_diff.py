@@ -22,7 +22,6 @@ from tests.test_job import (
     artifact_file,
     good_artifact,
     make_round,
-    scene,
     script_clean,
     script_reads,
     script_resume,
