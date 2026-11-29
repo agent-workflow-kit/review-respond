@@ -5,6 +5,7 @@ with the user's identity and the cleaned message, on real hardened git in scratc
 # ruff: noqa: F811
 from __future__ import annotations
 
+import dataclasses
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,8 +49,7 @@ def prepare(rig: Rig) -> tuple[Rebuilt, Any]:
     wtctl makes its own base commit)."""
     built = rig.rebuild()
     head = git(rig.world, built.clean_root, "rev-parse", "HEAD").strip()
-    sql(rig.world, "UPDATE records SET head_sha = ? WHERE id = ?", head, rig.rid)
-    return built, rig.rec()
+    return built, dataclasses.replace(rig.rec(), head_sha=head)  # the row's head is immutable
 
 
 def do_commit(

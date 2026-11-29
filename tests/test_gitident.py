@@ -23,11 +23,13 @@ def home_with(tmp_path: Path, text: str, *, xdg: str | None = None) -> dict[str,
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     (home / ".gitconfig").write_text(text)
+    (home / ".gitconfig").chmod(0o644)
     env = {"HOME": str(home)}
     if xdg is not None:
         conf = tmp_path / "xdg" / "git"
         conf.mkdir(parents=True, exist_ok=True)
         (conf / "config").write_text(xdg)
+        (conf / "config").chmod(0o644)
         env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
     return env
 
@@ -100,6 +102,7 @@ def test_the_default_xdg_location_is_dot_config(tmp_path: Path) -> None:
     home = tmp_path / "home"
     (home / ".config" / "git").mkdir(parents=True)
     (home / ".config" / "git" / "config").write_text("[user]\nname = D\nemail = d@e.test\n")
+    (home / ".config" / "git" / "config").chmod(0o644)
     assert global_identity({"HOME": str(home)}, uid=UID)["user.name"] == "D"
 
 
@@ -114,7 +117,7 @@ def test_a_file_owned_by_another_user_is_ignored(tmp_path: Path) -> None:
     assert global_identity(env, uid=UID + 1) == {}
 
 
-def test_a_group_or_world_writable_file_is_ignored(tmp_path: Path) -> None:
+def test_a_world_writable_file_is_ignored(tmp_path: Path) -> None:
     env = home_with(tmp_path, "[user]\nname = H\n")
     (Path(env["HOME"]) / ".gitconfig").chmod(0o666)
     assert global_identity(env, uid=UID) == {}
@@ -140,6 +143,7 @@ def test_a_symlinked_dotfile_is_followed(tmp_path: Path) -> None:
     home.mkdir()
     real = tmp_path / "dotfiles"
     real.write_text("[user]\nname = Linked\n")
+    real.chmod(0o644)
     (home / ".gitconfig").symlink_to(real)
     assert global_identity({"HOME": str(home)}, uid=UID) == {"user.name": "Linked"}
 
