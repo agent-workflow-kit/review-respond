@@ -148,6 +148,7 @@ class _Pass:
             settings, store.source, self.gateway, config=ctx.config, log=ctx.log
         )
         self.results: dict[str, _PrResult] = {}
+        self.hosts_read: set[str] = set()  # the hosts read successfully in this pass
         self.fresh: set[str] = set()  # the rounds this pass started: housekeeping leaves them be
 
     def now(self) -> float:
@@ -385,14 +386,13 @@ class _Pass:
         PR's lease taken without waiting (a held lease is left for the next pass). The cause is
         decided again under the lease from the stored rows. ``pushing`` and ``pushed`` records
         are never touched here."""
-        cleaner = Cleanup(self.store, self.wtctl, self.ctx.log)
         for rec in pending.list_open(self.store.conn):
             if rec.state != "pending" or (only is not None and rec.pr != only):
                 continue
             self.lease.renew()
-            self._guard(f"record:{rec.id}", lambda r=rec: self._end_one(cleaner, r.id, r.pr))
+            self._guard(f"record:{rec.id}", lambda r=rec: self._end_one(r.id, r.pr))
 
-    def _end_one(self, cleaner: Cleanup, record_id: str, pr: str) -> None:
+    def _end_one(self, record_id: str, pr: str) -> None:
         with self.scope(pr) as free:
             if not free:
                 return
@@ -401,12 +401,15 @@ class _Pass:
             host = conn.execute("SELECT host_state FROM prs WHERE pr = ?", (pr,)).fetchone()
             if rec is None or host is None:
                 return
-            to = recordend.ending(rec, host[0], self.now())
+            # `closed` is irreversible: it is acted on only after a successful host read in this
+            # pass (a stored `closed` of an earlier pass is not enough); expiry needs no read.
+            state = host[0] if host_of(pr) in self.hosts_read else "open"
+            to = recordend.ending(rec, state, self.now())
             if to is not None:
-                recordend.end_record(
-                    self.leases[pr], record_id, to, log=self.ctx.log, cleanup=cleaner
-                )
-                # TODO(#37): post-attention `pending_expired` (expired) or `pr_closed` (closed)
+                # No `cleanup` here: the cleanup step of this pass (`_cleanup`) covers the PR.
+                # TODO(#37): post-attention `pending_expired` (expired) or `pr_closed` (closed),
+                # queued through end_record's `extra` in the same transaction
+                recordend.end_record(self.leases[pr], record_id, to, log=self.ctx.log)
 
     def _watch_records(self, only: str | None) -> None:
         """``confirm_incomplete`` for ``pushing`` and ``pushed`` records older than
@@ -562,6 +565,7 @@ class _Pass:
             report.hosts.append(_host_document(host))
             if not host.ok:
                 continue
+            self.hosts_read.add(host.host)
             failed = set(host.failed)
             held = set(host.held)
             for pr in [*host.listed, *host.closed]:
@@ -614,6 +618,7 @@ class _Pass:
                         raise
                     errors.append("lower_failed")
             warnings = ["read_failed"] if errors else []
+            self.hosts_read.add(host)
             report.hosts.append({"host": host, "ok": True, "code": None, "warnings": warnings})
             report.prs.append(self.evaluate(pr, self.leases[pr], errors))
         self.start_rounds(pr)

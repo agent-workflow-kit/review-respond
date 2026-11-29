@@ -168,14 +168,12 @@ class FakeCleanup:
 def test_the_cleanup_runs_once_after_the_commit_under_the_same_lease(env: Env) -> None:
     record_id = record(env)
     cleaner = FakeCleanup()
-    conn = env.store.conn
     cleaner.state = lambda: state_of(env, record_id)  # type: ignore[method-assign]
     assert env.lease is not None
     end_record(env.lease, record_id, "closed", cleanup=cleaner)  # type: ignore[arg-type]
     end_record(env.lease, record_id, "closed", cleanup=cleaner)  # nothing ended: no cleanup
     assert cleaner.calls == [(pr_lease_key(pr_digest(PR7)), PR7)]
     assert cleaner.seen == ["closed"]
-    assert conn is env.store.conn
 
 
 def test_a_failing_cleanup_does_not_undo_the_end_and_is_logged(env: Env) -> None:
@@ -244,3 +242,79 @@ def test_incomplete_lists_old_pushing_and_pushed_records_only(env: Env) -> None:
     assert recordend.incomplete(env.store.conn, rec.expires_at - 1) == []
     assert [r.id for r in recordend.incomplete(env.store.conn, rec.expires_at)] == [record_id]
     assert pending.record_open(env.store.conn, PR7)
+
+
+# ---- the extra seam (same-transaction hook queue) --------------------------------------------
+
+
+def test_extra_runs_in_the_same_transaction_and_sees_the_ended_rows(env: Env) -> None:
+    record_id = record(env)
+    seen: list[tuple[str, str]] = []
+
+    def extra(conn: Any, rec: pending.Record) -> None:
+        seen.append(
+            (
+                conn.execute("SELECT state FROM records WHERE id = ?", (rec.id,)).fetchone()[0],
+                conn.execute("SELECT state FROM rounds WHERE id = ?", (rec.round,)).fetchone()[0],
+            )
+        )
+
+    assert env.lease is not None
+    end_record(env.lease, record_id, "closed", extra=extra)
+    end_record(env.lease, record_id, "closed", extra=extra)  # nothing ended: no extra
+    assert seen == [("closed", "closed")]
+
+
+def test_a_failing_extra_rolls_the_end_back(env: Env) -> None:
+    record_id = record(env)
+    rec = get_record(env.store.conn, record_id)
+    assert rec is not None and env.lease is not None
+
+    def extra(conn: Any, r: pending.Record) -> None:
+        raise CliError("internal", "boom")
+
+    with pytest.raises(CliError):
+        end_record(env.lease, record_id, "expired", extra=extra)
+    assert state_of(env, record_id) == "pending"
+    assert env.row(rec.round).state == "pending"
+
+
+def test_a_raising_log_does_not_skip_the_cleanup(env: Env) -> None:
+    record_id = record(env)
+    cleaner = FakeCleanup()
+
+    class Boom(FakeLog):
+        def emit(self, event: str, fields: Any, *, level: str = "info") -> bool:
+            raise CliError("state_unsafe", "log file unsafe")
+
+    assert env.lease is not None
+    with pytest.raises(CliError) as err:
+        end_record(
+            env.lease, record_id, "closed", log=Boom(),  # type: ignore[arg-type]
+            cleanup=cleaner,  # type: ignore[arg-type]
+        )  # fmt: skip
+    assert err.value.code == "state_unsafe"
+    assert state_of(env, record_id) == "closed"
+    assert cleaner.calls == [(pr_lease_key(pr_digest(PR7)), PR7)]
+
+
+def test_a_round_that_is_not_pending_still_ends_the_record_and_warns(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record_id = record(env)
+    rec = get_record(env.store.conn, record_id)
+    assert rec is not None and env.lease is not None
+    monkeypatch.setattr(recordend, "settle_pending", lambda *a, **k: False)
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    class Log(FakeLog):
+        def warning(self, code: str, **kw: Any) -> bool:
+            seen.append((code, kw))
+            return True
+
+    log = Log()
+    out = end_record(env.lease, record_id, "expired", log=log)  # type: ignore[arg-type]
+    assert out.changed and state_of(env, record_id) == "expired"
+    assert env.row(rec.round).state == "pending"
+    assert seen == [("round_not_pending", {"round": rec.round, "pr": PR7})]
+    assert [e for e, _ in log.events] == ["pending_state"]

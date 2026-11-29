@@ -16,6 +16,7 @@ from review_respond.rounds import Rounds
 from review_respond.store import Store, open_state_dir, pr_digest, pr_lease_key
 from tests.harness import builders
 from tests.harness.plugin import World
+from tests.harness.throwaways import list_doc, record, wt_error
 from tests.test_check import PR7, log_events, one_comment, script_comments, script_prs
 from tests.test_check_cleanup import FORK, WT, holding, script_ok, warnings
 from tests.test_job import Scene, make_round
@@ -126,6 +127,8 @@ def test_a_closed_or_merged_pr_ends_its_pending_record(
     assert check(scene, capsys, show_state=host_state) == 0
     assert states(scene) == ("closed", "closed")
     assert pending_events(world) == [("pending", "closed", "pr_closed")]
+    # only end_record settles the round: the closed-PR sweep never flagged it
+    assert scene.sql("SELECT cancel_requested_at, cancel_reason FROM rounds") == [(None, None)]
 
 
 def test_a_pr_already_stored_closed_ends_its_record_without_a_host_call(
@@ -135,6 +138,32 @@ def test_a_pr_already_stored_closed_ends_its_record_without_a_host_call(
     scene.sql("UPDATE prs SET host_state = 'closed'")
     assert check(scene, capsys) == 0
     assert states(scene) == ("closed", "closed")
+
+
+def fail_listing(sc: Scene, capsys: pytest.CaptureFixture[str]) -> int:
+    sc.fakes.script(
+        "forgectl", "prs", json=builders.error_envelope("upstream_error", "boom"), exit=12,
+        match={"flags": {"--host": builders.HOST}},
+    )  # fmt: skip
+    code = main(["check", "--json", "--config", str(sc.config)])
+    capsys.readouterr()
+    return code
+
+
+def test_a_stored_closed_pr_is_not_acted_on_when_the_host_read_failed(
+    scene: Scene, capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_record(scene)
+    scene.sql("UPDATE prs SET host_state = 'closed'")
+    assert fail_listing(scene, capsys) != 0
+    assert states(scene) == ("pending", "pending")
+
+
+def test_expiry_needs_no_host_read(scene: Scene, capsys: pytest.CaptureFixture[str]) -> None:
+    make_record(scene, ttl=60.0, now=1.0)
+    scene.sql("UPDATE prs SET host_state = 'closed'")
+    assert fail_listing(scene, capsys) != 0
+    assert states(scene) == ("expired", "expired")
 
 
 def test_expiry_wins_over_a_closed_pr(scene: Scene, capsys: pytest.CaptureFixture[str]) -> None:
@@ -151,7 +180,7 @@ def test_a_pushing_or_pushed_record_is_never_ended_by_check(
     make_record(scene, ttl=60.0, now=1.0)  # long expired
     scene.sql("UPDATE records SET state = ?", state)
     scene.sql("UPDATE prs SET host_state = 'merged'")  # and closed
-    assert check(scene, capsys) == 0
+    assert check(scene, capsys, show_state="merged") == 0
     assert states(scene) == (state, "pending")
     assert pending_events(world) == []
     assert ("confirm_incomplete", scene.sql("SELECT id FROM records")[0][0]) in warnings(world)
@@ -192,6 +221,20 @@ def test_ending_a_record_runs_the_cleanup_for_its_pr_in_the_same_pass(
     assert states(scene) == ("expired", "expired")
     assert scene.sql("SELECT state FROM throwaway_cleanups") == [("removed",)]
     assert scene.sql("SELECT state FROM forks") == [("torn_down",)]
+
+
+def test_the_cleanup_of_an_ended_records_pr_runs_once_per_pass(
+    scene: Scene, capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_record(scene, ttl=60.0, now=1.0)
+    scene.sql("UPDATE rounds SET throwaway_id = ? WHERE id = ?", WT, scene.rid)
+    scene.fakes.script("wtctl", "list", json=list_doc(), times=None)
+    scene.fakes.script("wtctl", "show", json=record(WT, scene.rid))
+    scene.fakes.script("wtctl", "remove", json=wt_error("refused", "in_use"), exit=20)
+    assert check(scene, capsys) == 0
+    assert states(scene) == ("expired", "expired")
+    assert scene.sql("SELECT failed_passes FROM throwaway_cleanups") == [(1,)]
+    assert len(scene.fakes.calls("wtctl", "remove")) == 1
 
 
 def test_a_second_pass_changes_nothing(

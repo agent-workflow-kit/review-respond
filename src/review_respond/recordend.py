@@ -14,13 +14,15 @@ steps 1 and 2 do) and ``incomplete`` lists the ``pushing`` and ``pushed`` record
 ``pending_ttl``, which never expire and are never closed.
 
 Seams: TODO(#37): the ``post-attention`` hooks ``pending_expired`` (expired), ``pr_closed``
-(closed) and ``confirm_incomplete`` are queued by the callers' transaction; their outbox dedupe
-key makes each fire once.
+(closed) and ``confirm_incomplete`` are queued in the end's own transaction through ``extra``
+(``end_record(extra=...)``, after the record end and the settle; an error rolls everything back);
+their outbox dedupe key makes each fire once.
 """
 
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
@@ -84,12 +86,14 @@ def end_record(
     *,
     log: Any = None,
     cleanup: _Cleanup | None = None,
+    extra: Callable[[sqlite3.Connection, Record], None] | None = None,
 ) -> Ended:
     """End the ``pending`` record ``record_id`` as ``to`` (``rejected``, ``expired`` or
     ``closed``) and settle its round the same way, in one transaction. ``lease`` is the record's
     PR lease (``ValueError`` for any other). A record that is not ``pending`` changes nothing
     (``Ended(changed=False)``). Raises ``not_found`` for an unknown record and ``lease_lost``
-    when the lease is gone (nothing is written)."""
+    when the lease is gone (nothing is written). ``extra`` runs in the same transaction after the
+    end and the settle (``rec`` is the record as it was pending); an exception rolls all back."""
     if to not in ENDS:
         raise ValueError("a pending record ends rejected, expired or closed")
     store = lease.store
@@ -113,20 +117,24 @@ def end_record(
         # A pending record whose round is not pending is a corrupt state; the record still
         # ends (a stuck record would block the PR for good) and the log says so.
         round_moved = settle_pending(conn, rec.round, to, now=now)
+        if extra is not None:
+            extra(conn, rec)
     after = get_record(store.conn, record_id)
     assert after is not None
-    if log is not None:
-        log.emit(
-            "pending_state",
-            {"pending": rec.id, "from": "pending", "to": to, "reason": _REASONS[to]},
-        )
-        if round_moved:
-            settled = {"round": rec.round, "from": "pending", "to": to, "reason": "settled"}
-            log.emit("round_state", settled)
-        else:
-            log.warning("round_not_pending", round=rec.round, pr=rec.pr)
-    if cleanup is not None:
-        _cleanup(cleanup, lease, rec.pr, log)
+    try:
+        if log is not None:
+            log.emit(
+                "pending_state",
+                {"pending": rec.id, "from": "pending", "to": to, "reason": _REASONS[to]},
+            )
+            if round_moved:
+                settled = {"round": rec.round, "from": "pending", "to": to, "reason": "settled"}
+                log.emit("round_state", settled)
+            else:
+                log.warning("round_not_pending", round=rec.round, pr=rec.pr)
+    finally:  # an emit error propagates, but only after the cleanup ran
+        if cleanup is not None:
+            _cleanup(cleanup, lease, rec.pr, log)
     return Ended(True, after)
 
 
