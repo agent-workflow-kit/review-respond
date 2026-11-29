@@ -575,7 +575,18 @@ def _check_value(sub: str, option: str, kind: str, value: str) -> None:
 
 
 _REVISION_RE = re.compile(r"HEAD(?:~[0-9]{1,4}|\^[0-9]{0,4})?|[0-9a-f]{40}|[0-9a-f]{64}")
-_CONFIG_KEY_RE = re.compile(r"[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9._-]+)*\.[A-Za-z][A-Za-z0-9-]*")
+_CONFIG_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
+_CONFIG_SUBSECTION_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _is_config_key(key: str) -> bool:
+    """section.name or section.subsection.name; checked piecewise so nothing can backtrack."""
+    parts = key.split(".")
+    if len(parts) < 2:
+        return False
+    if _CONFIG_NAME_RE.fullmatch(parts[0]) is None or _CONFIG_NAME_RE.fullmatch(parts[-1]) is None:
+        return False
+    return all(_CONFIG_SUBSECTION_RE.fullmatch(p) is not None for p in parts[1:-1])
 
 
 def _revision_ok(sub: str, value: str) -> None:
@@ -830,7 +841,7 @@ class HardenedGit:
             if len(positionals) != (1 if reading else 0):
                 raise HardenedGitError("config --get takes one key; --list takes none")
             for key in positionals:
-                if _CONFIG_KEY_RE.fullmatch(key) is None:
+                if not _is_config_key(key):
                     raise HardenedGitError(f"config: {key[:60]!r} is not an accepted key")
         tail = [subcommand, *injected, *tokens]
         if paths:

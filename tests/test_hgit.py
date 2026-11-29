@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -1286,6 +1287,14 @@ def test_config_get_accepts_ordinary_keys(hg: HardenedGit, key: str) -> None:
 def test_config_get_refuses_other_keys(hg: HardenedGit, key: str) -> None:
     with pytest.raises(HardenedGitError):
         planned(hg, "config", ["--get", key])
+
+
+def test_config_get_refuses_a_hostile_key_quickly(hg: HardenedGit) -> None:
+    key = "A." + "-." * 5000 + "!"
+    start = time.monotonic()
+    with pytest.raises(HardenedGitError):
+        planned(hg, "config", ["--get", key])
+    assert time.monotonic() - start < 1.0
 
 
 @pytest.mark.parametrize("sub", ["diff", "rev-parse", "commit", "add"])
