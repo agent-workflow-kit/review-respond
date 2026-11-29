@@ -60,9 +60,8 @@ def block_lines(world: World, *, env_file: str | None = None, extra: str = "") -
     return [
         "# review-respond managed v1 every=5m",
         f"PATH={bin_dir(world)}{extra}:{SYSTEM}",
-        f"XDG_CONFIG_HOME={root}/xdg/config",
-        f"XDG_STATE_HOME={root}/xdg/state",
-        f"*/5 * * * * {source}'{bin_dir(world)}/review-respond' check --quiet",
+        f"*/5 * * * * {source}XDG_CONFIG_HOME='{root}/xdg/config' "
+        f"XDG_STATE_HOME='{root}/xdg/state' '{bin_dir(world)}/review-respond' check --quiet",
         "# review-respond managed end",
     ]
 
@@ -111,9 +110,8 @@ def test_the_block_is_exactly_the_documented_lines(world: World, tab: FakeCronta
     assert text == (
         "# review-respond managed v1 every=5m\n"
         f"PATH={root}/bin:/usr/local/bin:/usr/bin:/bin\n"
-        f"XDG_CONFIG_HOME={root}/xdg/config\n"
-        f"XDG_STATE_HOME={root}/xdg/state\n"
-        f"*/5 * * * * '{root}/bin/review-respond' check --quiet\n"
+        f"*/5 * * * * XDG_CONFIG_HOME='{root}/xdg/config' XDG_STATE_HOME='{root}/xdg/state' "
+        f"'{root}/bin/review-respond' check --quiet\n"
         "# review-respond managed end\n"
     )
 
@@ -197,6 +195,80 @@ def test_xdg_lines_only_when_the_variables_are_set(
     assert "XDG_" not in text
 
 
+def test_xdg_variables_are_inline_so_no_other_entry_sees_them(
+    world: World, tab: FakeCrontab
+) -> None:
+    """R2: a standalone XDG line would apply to every later entry of the table."""
+    tab.set_table(b"0 1 * * * mine\n")
+    assert main(["cron", "install"]) == 0
+    lines = (tab.table or b"").decode().splitlines()
+    assert not any(x.startswith("XDG_") for x in lines)
+    entry = next(x for x in lines if x.startswith("*/5"))
+    assert "XDG_CONFIG_HOME='" in entry and "XDG_STATE_HOME='" in entry
+    assert [x.split("=")[0] for x in lines if "=" in x.split(" ")[0]] == ["PATH"]
+
+
+def test_the_directory_of_claude_session_comes_right_after_agent_spawns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    where = {
+        "forgectl": "/f/forgectl",
+        "agent-spawn": "/a/agent-spawn",
+        "claude-session": "/c/claude-session",
+        "pr-comment": "/p/pr-comment",
+        "wtctl": "/w/wtctl",
+        "git": "/g/git",
+        "jobsctl": "/j/jobsctl",
+    }
+    monkeypatch.setattr(cron, "_which", lambda tool, path_env: where.get(tool))
+    monkeypatch.setattr(cron, "_refuse_world_writable", lambda path: None)
+    monkeypatch.setattr(cron, "_isdir", lambda path: True)
+    assert cron.path_dirs("/r/review-respond", "", "") == [
+        "/r", "/f", "/a", "/c", "/p", "/w", "/g", "/j", "/usr/local/bin", "/usr/bin", "/bin",
+    ]  # fmt: skip
+    assert cron.CRON_TOOLS.index("claude-session") == cron.CRON_TOOLS.index("agent-spawn") + 1
+
+
+def test_a_missing_claude_session_stops_install(
+    world: World, tab: FakeCrontab, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.drop_tool("claude-session")
+    code, doc, _, _ = run(capsys, "install")
+    assert code == 12 and doc["error"]["code"] == "tool_missing"
+    assert "claude-session" in doc["error"]["message"]
+    assert tab.calls() == []
+
+
+def test_a_world_writable_path_directory_is_refused(
+    world: World,
+    tab: FakeCrontab,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other = world.root / "open"
+    other.mkdir()
+    (world.fakes.bin_dir / "git").rename(other / "git")
+    other.chmod(0o777)
+    monkeypatch.setenv("PATH", f"{other}{os.pathsep}{os.environ['PATH']}")
+    code, doc, _, _ = run(capsys, "install")
+    assert code == 2 and doc["error"]["code"] == "usage"
+    assert doc["error"]["details"] == {"kind": "unsafe_value"}
+    assert str(other) not in doc["error"]["message"]
+    assert tab.writes() == []
+
+
+def test_a_group_writable_path_directory_is_allowed(
+    world: World, tab: FakeCrontab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = world.root / "shared"
+    other.mkdir()
+    (world.fakes.bin_dir / "git").rename(other / "git")
+    other.chmod(0o775)
+    monkeypatch.setenv("PATH", f"{other}{os.pathsep}{os.environ['PATH']}")
+    assert main(["cron", "install"]) == 0
+    assert f":{other}:" in (tab.table or b"").decode()
+
+
 def test_install_is_idempotent(
     world: World, tab: FakeCrontab, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -212,7 +284,7 @@ def test_install_is_idempotent(
 def test_install_replaces_a_changed_block_in_place(
     world: World, tab: FakeCrontab, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    old = [*block_lines(world)[:4], "*/5 * * * * 'x' old", "# review-respond managed end"]
+    old = [*block_lines(world)[:2], "*/5 * * * * 'x' old", "# review-respond managed end"]
     table = b"MAILTO=me\n" + as_table(old) + b"0 * * * * tail\n"
     tab.set_table(table)
     code, doc, _, _ = run(capsys, "install")
@@ -227,6 +299,17 @@ def test_the_rest_of_the_crontab_is_kept_byte_for_byte(world: World, tab: FakeCr
     assert tab.table == outside + as_table(block_lines(world))
     assert main(["cron", "uninstall"]) == 0
     assert tab.table == outside
+
+
+def test_a_current_block_without_a_final_newline_is_left_alone(
+    world: World, tab: FakeCrontab, capsys: pytest.CaptureFixture[str]
+) -> None:
+    table = as_table(block_lines(world)).rstrip(b"\n")
+    tab.set_table(table)
+    code, doc, _, _ = run(capsys, "install")
+    assert code == 0 and doc["changed"] is False
+    assert tab.table == table and tab.writes() == []
+    assert cron.splice(table, block_lines(world)) == (table, True)
 
 
 def test_a_table_without_a_final_newline_gets_one_before_the_block(
@@ -249,6 +332,9 @@ MALFORMED = {
     "no space marker": ["#review-respond managed v1", END.decode()],
     "tab marker": [START.decode(), "#\treview-respond managed end"],
     "bare marker": ["# review-respond managed", END.decode()],
+    "bare marker alone": ["# review-respond managed"],
+    "no space start": ["#review-respond managed v1"],
+    "lookalike after a block": [START.decode(), END.decode(), "#  review-respond managed end"],
 }
 
 
@@ -269,6 +355,15 @@ def test_a_malformed_block_is_refused_and_left_alone(
     assert "by hand" in doc["error"]["message"]
     assert tab.table == table and tab.writes() == []
     assert "malformed" in err or "by hand" in err
+
+
+def test_a_comment_that_only_starts_like_a_marker_is_ordinary(
+    world: World, tab: FakeCrontab
+) -> None:
+    table = b"# review-respond managedx\n# review-respond managed-by me\n"
+    tab.set_table(table)
+    assert main(["cron", "install"]) == 0
+    assert (tab.table or b"").startswith(table)
 
 
 def test_a_malformed_block_is_refused_by_a_dry_run_too(
@@ -342,6 +437,39 @@ def test_uninstall_removes_the_crontab_when_nothing_is_left(
     assert run(capsys, "uninstall")[0] == 0
     assert tab.table is None
     assert [c.argv for c in tab.writes()] == [["-r"]]
+
+
+def test_a_remainder_of_blank_lines_is_written_not_removed(world: World, tab: FakeCrontab) -> None:
+    tab.set_table(b"\n\n" + as_table(block_lines(world)))
+    assert main(["cron", "uninstall"]) == 0
+    assert tab.table == b"\n\n"
+    assert [c.argv for c in tab.writes()] == [["-"]]
+
+
+def test_uninstall_removes_hand_added_lines_inside_the_block(
+    world: World, tab: FakeCrontab, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lines = block_lines(world)
+    lines.insert(2, "# added by hand")
+    tab.set_table(b"0 1 * * * a\n" + as_table(lines))
+    code, doc, _, _ = run(capsys, "uninstall")
+    assert code == 0 and doc["block"] == lines
+    assert tab.table == b"0 1 * * * a\n"
+
+
+def test_uninstall_human_text_is_sanitized_json_is_not(
+    world: World, tab: FakeCrontab, capsys: pytest.CaptureFixture[str]
+) -> None:
+    nasty = "# note \x1b[31mred\x07 \u202eevil"
+    lines = block_lines(world)
+    lines.insert(2, nasty)
+    tab.set_table(as_table(lines))
+    assert main(["cron", "uninstall", "--dry-run"]) == 0
+    human = capsys.readouterr().out
+    assert "\x1b" not in human and "\x07" not in human and "\u202e" not in human
+    assert "note" in human
+    code, doc, _, _ = run(capsys, "uninstall", "--dry-run")
+    assert code == 0 and nasty in doc["block"]
 
 
 @pytest.mark.parametrize("table", [None, b"0 1 * * * a\n"])
@@ -490,6 +618,23 @@ def test_a_crontab_that_times_out_is_internal(
     assert code == 1 and doc["error"]["code"] == "internal"
 
 
+def test_a_write_that_times_out_does_not_claim_the_crontab_is_unchanged(
+    world: World,
+    tab: FakeCrontab,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def timed_out(self: Crontab, table: str) -> Result:
+        return Result(("crontab", "-"), -9, "", "", timed_out=True)
+
+    monkeypatch.setattr(Crontab, "write", timed_out)
+    code, doc, _, _ = run(capsys, "install")
+    message = doc["error"]["message"]
+    assert code == 1 and doc["error"]["code"] == "internal"
+    assert "unchanged" not in message and "may have been changed" in message
+    assert "by hand" in message
+
+
 def test_an_edit_during_the_run_is_picked_up(
     world: World, tab: FakeCrontab, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -632,6 +777,32 @@ def test_a_line_longer_than_cron_reads_is_refused() -> None:
         cron.build_block(["/" + "d" * 1000], "/bin/review-respond", None, {})
 
 
+def test_a_long_env_file_is_config_invalid_but_a_long_directory_is_not() -> None:
+    with pytest.raises(cron.UnsafeValueError) as env:
+        cron.build_block(["/bin"], "/bin/review-respond", "/x/" + "a" * 1000, {})
+    assert env.value.field == "env_file"
+    # the line is too long without the env file as well: not the env file's fault
+    with pytest.raises(cron.UnsafeValueError) as other:
+        cron.build_block(["/bin"], "/" + "d" * 1000 + "/rr", "/x/env", {})
+    assert other.value.field == "block"
+    with pytest.raises(cron.UnsafeValueError) as xdg:
+        cron.build_block(["/bin"], "/bin/rr", "/x/env", {"XDG_STATE_HOME": "/" + "s" * 1000})
+    assert xdg.value.field == "block"
+
+
+@pytest.mark.parametrize("value", ["/x/a b", "/x/it's", "~/env", "env", "/x/" + "a" * 1000])
+def test_every_env_file_problem_is_config_invalid(value: str, tab: FakeCrontab) -> None:
+    """The config loader refuses most of these first; the planner must not rely on it."""
+    from types import SimpleNamespace
+
+    from review_respond.errors import CliError
+
+    fake: Any = SimpleNamespace(cron=SimpleNamespace(env_file=value), hosts={})
+    with pytest.raises(CliError) as caught:
+        cron._plan_block(fake, cron._gateway(fake))
+    assert caught.value.code == "config_invalid"
+
+
 def test_the_builder_never_emits_a_shell_metacharacter_outside_its_quotes() -> None:
     lines = cron.build_block(
         ["/a/b", "/c"], "/a/b/review-respond", "/e/env", {"XDG_STATE_HOME": "/s"}
@@ -639,8 +810,7 @@ def test_the_builder_never_emits_a_shell_metacharacter_outside_its_quotes() -> N
     assert lines == [
         "# review-respond managed v1 every=5m",
         "PATH=/a/b:/c",
-        "XDG_STATE_HOME=/s",
-        "*/5 * * * * . '/e/env' && '/a/b/review-respond' check --quiet",
+        "*/5 * * * * . '/e/env' && XDG_STATE_HOME='/s' '/a/b/review-respond' check --quiet",
         "# review-respond managed end",
     ]
 

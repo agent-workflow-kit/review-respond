@@ -1,11 +1,12 @@
 """``cron install`` and ``cron uninstall``: the one managed block of the user's crontab
 (docs/interface.md: ``cron``, Files and state).
 
-The block is the header ``# review-respond managed v1 every=5m``, a ``PATH=`` line, the
-``XDG_CONFIG_HOME=`` and ``XDG_STATE_HOME=`` lines when those variables are set, one entry that runs
-``check --quiet`` and the line ``# review-respond managed end``. The rest of the crontab is bytes
-that come back unchanged (CRLF and bytes that are not UTF-8 included); the one addition is a final
-newline when the table would otherwise not end in one (cron refuses such a table).
+The block is the header ``# review-respond managed v1 every=5m``, a ``PATH=`` line, one entry that
+runs ``check --quiet`` (with ``XDG_CONFIG_HOME=`` and ``XDG_STATE_HOME=`` as an inline prefix when
+those variables are set, so they reach no other entry) and the line
+``# review-respond managed end``. The rest of the crontab is bytes that come back unchanged (CRLF
+and bytes that are not UTF-8 included); the one addition is a final newline when the table would
+otherwise not end in one (cron refuses such a table).
 
 Rules where the interface is silent (the conservative reading in each case):
 
@@ -16,8 +17,10 @@ Rules where the interface is silent (the conservative reading in each case):
 - A value that cannot go into the block safely is refused, never quoted or skipped: whitespace,
   control, format and separator characters and ``' " ` % $ \\ ; & | < > ( ) { } [ ] * ? ! # ^``
   in a directory, the binary path or an XDG value (exit 2 ``usage``, ``details.kind:
-  unsafe_value``), a ``:`` in a directory, a relative path, a line over 999 bytes. A bad
-  ``cron.env_file`` is ``config_invalid``. Messages never carry the offending value.
+  unsafe_value``), a ``:`` in a directory, a relative path, a line over 999 bytes. Any problem
+  with ``cron.env_file`` (unsafe character, relative, too long on its own) is ``config_invalid``;
+  directories, the binary path and XDG values are ``unsafe_value``. A PATH directory that is
+  world-writable is ``unsafe_value`` too. Messages never carry the offending value.
 - The table is changed only through ``crontab -`` (stdin) or ``crontab -r`` (nothing left). It is
   read again just before the write (an edit in between starts over, three times at most) and read
   back after it. There is no lock and no backup file: the crontab program is the only writer.
@@ -40,7 +43,7 @@ from .config import Config
 from .deps import require, safe_path
 from .errors import CliError
 from .gateway import CRONTAB_TABLE_CAP, Gateway, GatewayError, Result, SpawnError
-from .output import Context, Outcome
+from .output import Context, Outcome, sanitize_line
 
 EVERY: Final = "5m"
 SCHEDULE: Final = "*/5 * * * *"
@@ -54,12 +57,14 @@ MAX_BLOCK_LINES: Final = 16  # schemas/cli/cron-*.json
 MAX_BLOCK_LINE_CHARS: Final = 4096
 _ATTEMPTS: Final = 3
 XDG_NAMES: Final = ("XDG_CONFIG_HOME", "XDG_STATE_HOME")
-# What `check` runs, by name, in the order of the PATH line (the Dependencies table without
-# claude-session, which only `validate` uses) and the one that is optional.
-CRON_TOOLS: Final = ("forgectl", "agent-spawn", "pr-comment", "wtctl", "git")
+# What `check` runs, by name, in the order of the PATH line (agent-spawn resolves claude-session on
+# the PATH of the cron environment) and the one that is optional.
+CRON_TOOLS: Final = ("forgectl", "agent-spawn", "claude-session", "pr-comment", "wtctl", "git")
 OPTIONAL_TOOL: Final = "jobsctl"
 SYSTEM_DIRS: Final = ("/usr/local/bin", "/usr/bin", "/bin")
 _REFUSED_CHARS: Final = frozenset("'\"`%$\\;&|<>(){}[]*?!#^")
+
+_SOURCES: Final = re.compile(r"(?:\S+ ){5}\. '([^']*)' && ")
 
 _isdir = os.path.isdir  # seam: tests patch this name, not the shared `os.path` module
 
@@ -94,6 +99,10 @@ def _need_path(what: str, text: str, *, field: str = "block", colon: bool = Fals
         )
 
 
+def _too_long(line: str) -> bool:
+    return len(line.encode("utf-8", "surrogateescape")) > MAX_LINE_BYTES
+
+
 def build_block(
     dirs: Sequence[str],
     binary: str,
@@ -109,19 +118,17 @@ def build_block(
     for name, value in xdg.items():
         _need_path(name, value)
     source = f". '{env_file}' && " if env_file else ""
-    lines = [
-        HEADER,
-        "PATH=" + ":".join(dirs),
-        *(f"{name}={value}" for name, value in xdg.items()),
-        f"{SCHEDULE} {source}'{binary}' check --quiet",
-        END_LINE,
-    ]
+    inline = "".join(f"{name}='{value}' " for name, value in xdg.items())
+    entry = f"{SCHEDULE} {source}{inline}'{binary}' check --quiet"
+    lines = [HEADER, "PATH=" + ":".join(dirs), entry, END_LINE]
     for line in lines:
-        if len(line.encode("utf-8", "surrogateescape")) > MAX_LINE_BYTES:
-            what = "cron.env_file" if env_file and env_file in line else "a line of the block"
+        if _too_long(line):
+            # the env file is to blame only when the line fits without it
+            blame = line is entry and bool(source) and not _too_long(line.replace(source, "", 1))
+            what = "cron.env_file" if blame else "a line of the block"
             raise UnsafeValueError(
                 f"{what} would make a crontab line longer than {MAX_LINE_BYTES} bytes",
-                field="env_file" if env_file and env_file in line else "block",
+                field="env_file" if blame else "block",
             )
     return lines
 
@@ -167,8 +174,20 @@ def path_dirs(binary: str, path_env: str, home: str) -> list[str]:
         if path in SYSTEM_DIRS or path.endswith("/.local/bin"):
             if not _isdir(path):
                 continue
+        _refuse_world_writable(path)
         out.append(path)
     return out
+
+
+def _refuse_world_writable(path: str) -> None:
+    """Anyone could plant a program in a world-writable directory that cron then trusts. Group
+    write stays allowed (Homebrew)."""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return
+    if mode & 0o002:
+        raise UnsafeValueError("a directory of the cron PATH is writable by everyone")
 
 
 # ---- the crontab text ---------------------------------------------------------------------
@@ -234,6 +253,8 @@ def splice(table: bytes | None, block: Sequence[str]) -> tuple[bytes, bool]:
     if where is None:
         return b"\n".join([*lines, *new]) + b"\n", False
     start, end = where
+    if lines[start : end + 1] == new:
+        return raw, True  # already current: not even a final newline is added
     return b"\n".join([*lines[:start], *new, *lines[end + 1 :]]) + b"\n", True
 
 
@@ -311,6 +332,10 @@ def _write(gateway: Gateway, data: bytes) -> None:
     except GatewayError as exc:
         raise _fail(f"the crontab command cannot be run ({exc})") from None
     removing = not data
+    if result.timed_out:
+        raise _fail(
+            "the crontab command timed out; the crontab may have been changed: check it by hand"
+        )
     if not result.ok and not (removing and "no crontab for" in result.stderr):
         raise _fail(f"the crontab command failed ({_failure(result)}); your crontab is unchanged")
 
@@ -457,7 +482,8 @@ def _uninstall(ctx: Context, config: Config) -> Outcome:
             if changed
             else "no review-respond cron block to remove"
         )
-    return Outcome(payload, "\n".join([head, *(block or [])]) + "\n")
+    shown = [sanitize_line(line) for line in block or []]
+    return Outcome(payload, "\n".join([head, *shown]) + "\n")
 
 
 def handle(ctx: Context, args: argparse.Namespace) -> Outcome:
@@ -473,9 +499,10 @@ def handle(ctx: Context, args: argparse.Namespace) -> Outcome:
 
 
 def path_problems(block: Sequence[str], environ: Mapping[str, str]) -> list[str]:
-    """What is wrong with the PATH of the installed block: a directory that is gone, or a
-    program ``check`` runs that no directory of it holds."""
-    value = next((x[5:] for x in block if x.startswith("PATH=")), None)
+    """What is wrong with the installed block: a PATH directory that is gone, a program ``check``
+    runs that no directory of it holds, an env file the entry sources that cannot be read. With
+    several ``PATH=`` lines the last wins, as in cron."""
+    value = next((x[5:] for x in reversed(block) if x.startswith("PATH=")), None)
     if value is None:
         return ["the block has no PATH line"]
     dirs = [d for d in value.split(":") if d]
@@ -486,7 +513,15 @@ def path_problems(block: Sequence[str], environ: Mapping[str, str]) -> list[str]
     for tool in tools:
         if not any(_is_exe(os.path.join(d, tool)) for d in dirs if os.path.isabs(d)):
             problems.append(f"{tool} is not in any directory of the cron PATH")
-    return problems
+    for line in block:
+        found = _SOURCES.match(line)
+        if found and not _readable_file(found.group(1)):
+            problems.append(f"the env file {found.group(1)} is not a readable file")
+    return [sanitize_line(p) for p in problems]
+
+
+def _readable_file(path: str) -> bool:
+    return os.path.isfile(path) and os.access(path, os.R_OK)
 
 
 def _is_exe(path: str) -> bool:

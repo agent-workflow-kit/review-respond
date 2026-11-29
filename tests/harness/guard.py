@@ -55,8 +55,17 @@ LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost", ""})
 
 SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "fish", "csh", "tcsh", "env", "busybox"})
 LAUNCHERS = SHELLS | frozenset(
-    {"nice", "timeout", "xargs", "nohup", "setsid", "stdbuf", "command", "exec"}
-)
+    {
+        "nice", "timeout", "xargs", "nohup", "setsid", "stdbuf", "command", "exec",
+        "flock", "taskset", "ionice", "chrt", "find", "sudo", "su", "script", "perl", "awk",
+        "gawk", "mawk", "parallel", "ruby", "node", "busybox",
+    }
+)  # fmt: skip
+LAUNCHER_PREFIXES = ("python",)  # python, python3, python3.12: they can run any program
+# A `-c` string of these shells that holds one of these characters cannot be checked word by word
+# (parameter and command expansion, globbing build a name the scan never sees): refused.
+INDECIDABLE_SHELLS = frozenset({"sh", "bash", "dash", "zsh"})
+INDECIDABLE_CHARS = frozenset("$`*?[")
 SYSTEM_DIRS = (
     "/usr/bin",
     "/usr/sbin",
@@ -113,11 +122,32 @@ def _env_map(env: Mapping[Any, Any] | None) -> dict[str, str]:
     return {_text(k): _text(v) for k, v in source.items()}
 
 
+def _is_launcher(names: set[str]) -> bool:
+    return bool(names & LAUNCHERS) or any(n.startswith(LAUNCHER_PREFIXES) for n in names)
+
+
+def _shell_command_strings(names: set[str], tokens: Sequence[str]) -> list[str]:
+    """The strings given to ``-c`` (also in clusters such as ``-lc``) of sh, bash, dash or zsh."""
+    if not names & INDECIDABLE_SHELLS:
+        return []
+    out: list[str] = []
+    for index, token in enumerate(tokens[1:-1], start=1):
+        if token.startswith("-") and not token.startswith("--") and "c" in token[1:]:
+            out.append(tokens[index + 1])
+    return out
+
+
 def _resolve(executable: str, env: dict[str, str]) -> Path | None:
     if "/" in executable:
         return Path(os.path.abspath(executable))
     found = shutil.which(executable, path=env.get("PATH", ""))
     return Path(os.path.abspath(found)) if found else None
+
+
+def _also_searched(name: str, env: dict[str, str]) -> list[Path]:
+    """Where ``posix_spawnp`` may find ``name``: through this process's PATH as well."""
+    found = shutil.which(name, path=os.environ.get("PATH", ""))
+    return [Path(os.path.abspath(found))] if found else []
 
 
 def _allowed_roots(state: GuardState) -> list[Path]:
@@ -153,7 +183,15 @@ def _forbidden_words(state: GuardState, text: str, env: dict[str, str]) -> set[s
     return found
 
 
-def check_exec(executable: Any, argv: Sequence[Any] | None, env: Mapping[Any, Any] | None) -> None:
+def check_exec(
+    executable: Any,
+    argv: Sequence[Any] | None,
+    env: Mapping[Any, Any] | None,
+    *,
+    parent_path: bool = False,
+) -> None:
+    """``parent_path``: the program is started with ``posix_spawnp``, which searches the PATH of
+    this process, not the one of ``env``: a bare name must then be safe under both."""
     state = _state
     if state is None:
         return
@@ -176,13 +214,27 @@ def check_exec(executable: Any, argv: Sequence[Any] | None, env: Mapping[Any, An
         )
     if siblings and real is not None and real.name in SIBLINGS and not _in_fakes(state, real):
         raise _violate(state, f"{sorted(siblings)} is a link to {real}: only the fakes may run")
+    if parent_path and "/" not in (exe or arg0):
+        for found in _also_searched(exe or arg0, env_map):
+            if names & SIBLINGS and not _in_fakes(state, found):
+                raise _violate(
+                    state,
+                    f"{sorted(names & SIBLINGS)} resolves to {found} on the parent's PATH:"
+                    " only the installed fakes may run",
+                )
     if (
         real is not None
         and real.exists()
         and not any(real.is_relative_to(r) for r in _allowed_roots(state))
     ):
         raise _violate(state, f"{real} is outside the directories tests may execute from")
-    if names & LAUNCHERS:
+    for command in _shell_command_strings(names, tokens):
+        if INDECIDABLE_CHARS & set(command):
+            raise _violate(
+                state,
+                f"a shell -c string with $, a backtick or a glob is undecidable: {command[:60]!r}",
+            )
+    if _is_launcher(names):
         for token in tokens[1:]:
             bad = _forbidden_words(state, token, env_map)
             if bad:
@@ -246,7 +298,9 @@ def _hook(event: str, args: tuple[Any, ...]) -> None:
         return
     if event == "subprocess.Popen":
         check_exec(args[0], args[1], args[3])
-    elif event in ("os.exec", "os.posix_spawn"):
+    elif event == "os.posix_spawn":
+        check_exec(args[0], args[1], args[2], parent_path=True)
+    elif event == "os.exec":
         check_exec(args[0], args[1], args[2])
     elif event == "os.spawn":
         check_exec(args[1], args[2], args[3])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +68,11 @@ def config(tmp_path: Path, text: str) -> Path:
 def table(path_line: str, *, extra: list[str] | None = None) -> bytes:
     lines = [HEADER, path_line, *(extra or []), "*/5 * * * * '/x/review-respond' check --quiet"]
     return ("0 1 * * * mine\n" + "\n".join([*lines, END]) + "\n").encode()
+
+
+def raw(*lines: str) -> bytes:
+    """A block made of exactly these lines between the markers."""
+    return ("0 1 * * * mine\n" + "\n".join([HEADER, *lines, END]) + "\n").encode()
 
 
 def kinds_calls(world: World) -> list[list[str]]:
@@ -261,7 +267,8 @@ def test_a_missing_directory_fails(
 
 
 @pytest.mark.parametrize(
-    "tool", ["review-respond", "forgectl", "agent-spawn", "pr-comment", "wtctl", "git"]
+    "tool",
+    ["review-respond", "forgectl", "agent-spawn", "claude-session", "pr-comment", "wtctl", "git"],
 )
 def test_every_program_check_runs_must_be_on_the_cron_path(
     tool: str, world: World, tab: FakeCrontab, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -272,6 +279,7 @@ def test_every_program_check_runs_must_be_on_the_cron_path(
         "review-respond",
         "forgectl",
         "agent-spawn",
+        "claude-session",
         "pr-comment",
         "wtctl",
         "git",
@@ -296,6 +304,7 @@ def test_a_file_that_is_not_executable_does_not_count(
         "review-respond",
         "forgectl",
         "agent-spawn",
+        "claude-session",
         "pr-comment",
         "wtctl",
         "git",
@@ -312,7 +321,15 @@ def test_jobsctl_is_needed_only_when_it_is_installed(
 ) -> None:
     short = tmp_path / "short"
     short.mkdir()
-    for name in ("review-respond", "forgectl", "agent-spawn", "pr-comment", "wtctl", "git"):
+    for name in (
+        "review-respond",
+        "forgectl",
+        "agent-spawn",
+        "claude-session",
+        "pr-comment",
+        "wtctl",
+        "git",
+    ):
         (short / name).symlink_to(world.fakes.bin_dir / name)
     tab.set_table(table(f"PATH={short}"))
     _, doc, _, _ = run(capsys)
@@ -338,6 +355,74 @@ def test_a_relative_directory_on_the_cron_path_fails(
     tab.set_table(table(f"{good_path(world)}:bin"))
     code, doc, _, _ = run(capsys)
     assert code == 12 and check_of(doc, "cron_path")["ok"] is False
+
+
+def test_a_relative_directory_holding_the_tools_is_still_reported(
+    world: World,
+    tab: FakeCrontab,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The relative directory exists under the working directory and holds every tool: cron
+    would not find them there, so each is still reported missing."""
+    rel = tmp_path / "rel"
+    rel.mkdir()
+    for path in world.fakes.bin_dir.iterdir():
+        if path.name != "crontab":
+            (rel / path.name).symlink_to(path)
+    monkeypatch.chdir(tmp_path)
+    tab.set_table(table("PATH=rel"))
+    code, doc, _, _ = run(capsys)
+    assert code == 12 and check_of(doc, "cron_path")["code"] == "cron_path_invalid"
+    _, text = human(capsys)
+    assert "review-respond is not in any directory of the cron PATH" in text
+    assert "git is not in any directory of the cron PATH" in text
+
+
+def test_the_last_path_line_is_the_one_that_counts(
+    world: World, tab: FakeCrontab, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plain = "*/5 * * * * 'x' check --quiet"
+    tab.set_table(raw(good_path(world), "PATH=/bin", plain))  # the last one lacks every program
+    code, doc, _, _ = run(capsys)
+    assert code == 12 and check_of(doc, "cron_path")["ok"] is False
+    tab.set_table(raw("PATH=/bin", good_path(world), plain))
+    code, doc, _, _ = run(capsys)
+    assert code == 0 and check_of(doc, "cron_path")["ok"] is True
+
+
+def entry(world: World, env_file: str) -> str:
+    return f"*/5 * * * * . '{env_file}' && '{world.fakes.bin_dir}/review-respond' check --quiet"
+
+
+def test_an_env_file_that_the_entry_sources_must_be_readable(
+    world: World, tab: FakeCrontab, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    present = tmp_path / "env"
+    present.write_text("A=1\n")
+    tab.set_table(raw(good_path(world), entry(world, str(present))))
+    code, doc, _, _ = run(capsys)
+    assert code == 0 and check_of(doc, "cron_path")["ok"] is True
+    for bad in (tmp_path / "gone", tmp_path):  # missing, and a directory
+        tab.set_table(raw(good_path(world), entry(world, str(bad))))
+        code, doc, _, _ = run(capsys)
+        assert code == 12 and check_of(doc, "cron_path")["code"] == "cron_path_invalid"
+        _, text = human(capsys)
+        assert f"the env file {bad} is not a readable file" in text
+    present.chmod(0)
+    tab.set_table(raw(good_path(world), entry(world, str(present))))
+    code, doc, _, _ = run(capsys)
+    if os.geteuid() != 0:
+        assert code == 12 and check_of(doc, "cron_path")["ok"] is False
+
+
+def test_an_env_file_path_is_sanitized_in_the_problem_line(
+    world: World, tab: FakeCrontab, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tab.set_table(raw(good_path(world), entry(world, "/x/\x1b[31mred\u202e")))
+    _, text = human(capsys)
+    assert "\x1b" not in text and "\u202e" not in text and "is not a readable file" in text
 
 
 @pytest.mark.parametrize(

@@ -8,9 +8,9 @@ The ``sandbox`` check asks ``claude-session kinds --kind respond --json`` whethe
 (it runs nothing inside the sandbox). The ``cron_path`` check reads the crontab with ``crontab -l``
 and never writes it.
 
-TODO(#27): the deeper sandbox probe (a ``Grep`` or ``Glob`` outside the throwaway is refused, and
+TODO(#42): the deeper sandbox probe (a ``Grep`` or ``Glob`` outside the throwaway is refused, and
 ``git diff`` and ``git show`` cannot run an external program or write a file) needs a run inside
-the sandbox, which ``kinds`` cannot do; it belongs to the hardened git work and the ``live`` suite.
+the sandbox, which ``kinds`` cannot do; it belongs to the ``live`` suite.
 """
 
 from __future__ import annotations

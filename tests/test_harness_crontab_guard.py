@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from .harness import guard
 from .harness.guard import GuardViolation
 from .harness.plugin import World
 
@@ -79,3 +80,63 @@ def test_the_installed_fake_crontab_does_run(world: World) -> None:
     )
     assert result.returncode == 1  # no crontab yet
     assert b"no crontab for" in result.stderr
+
+
+def decoy_crontab(world: World) -> Path:
+    """A directory holding an executable named crontab that is not a fake. Never executed."""
+    other = world.root / "decoy"
+    other.mkdir()
+    (other / "crontab").write_text("#!/bin/sh\nexit 0\n")
+    (other / "crontab").chmod(0o755)
+    return other
+
+
+def test_posix_spawn_searches_the_parents_path_too(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """posix_spawnp looks a bare name up in the parent's PATH, not in the `env` argument."""
+    monkeypatch.setenv("PATH", str(decoy_crontab(world)))
+    env = {"PATH": str(world.fakes.bin_dir)}  # the env argument alone resolves to the fake
+    guard.check_exec("crontab", ["crontab", "-V"], env)  # exec-style: only env is searched
+    with pytest.raises(GuardViolation, match="parent's PATH"):
+        guard.check_exec("crontab", ["crontab", "-V"], env, parent_path=True)
+    with pytest.raises(GuardViolation, match="parent's PATH"):
+        guard._hook("os.posix_spawn", ("crontab", ["crontab", "-V"], env))
+
+
+def test_posix_spawn_of_the_fake_found_on_both_paths_is_fine(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(world.fakes.bin_dir))
+    env = {"PATH": str(world.fakes.bin_dir)}
+    guard.check_exec("crontab", ["crontab", "-V"], env, parent_path=True)
+
+
+@pytest.mark.parametrize(
+    "launcher",
+    [
+        "flock", "taskset", "ionice", "chrt", "find", "sudo", "su", "script", "perl", "python3",
+        "python3.12", "awk", "parallel", "xargs", "setsid", "stdbuf", "nohup",
+    ],
+)  # fmt: skip
+def test_every_launcher_is_scanned_for_a_crontab_word(world: World, launcher: str) -> None:
+    """Only the guard check runs: nothing is executed."""
+    with pytest.raises(GuardViolation, match="crontab"):
+        guard.check_exec(launcher, [launcher, "x", "crontab", "-V"], world.env)
+    guard.check_exec(launcher, [launcher, "x", "true"], world.env)
+
+
+@pytest.mark.parametrize("shell", ["sh", "bash", "dash", "zsh"])
+@pytest.mark.parametrize(
+    "command",
+    ["x=cron; ${x}tab -V", "`echo crontab` -V", "$(echo crontab) -V", "/usr/bin/cron* -V",
+     "/usr/bin/cronta? -V", "/usr/bin/[c]rontab -V"],
+)  # fmt: skip
+def test_a_shell_command_string_that_cannot_be_read_is_refused(
+    world: World, shell: str, command: str
+) -> None:
+    with pytest.raises(GuardViolation, match="undecidable"):
+        guard.check_exec(shell, [shell, "-c", command], world.env)
+    with pytest.raises(GuardViolation, match="undecidable"):
+        guard.check_exec(shell, [shell, "-lc", command], world.env)
+    guard.check_exec(shell, [shell, "-c", "true"], world.env)
