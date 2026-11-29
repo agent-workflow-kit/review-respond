@@ -28,9 +28,12 @@ leaves behind. The list is only asked once the database has recorded a throwaway
 
 Seams owned by later issues:
 
-- TODO(#28): the clean checkout (``role=clean``) of record time is recorded on the round and is
-  removed right after the diff is stored; TODO(#29)/TODO(#31): the clean checkout of confirm time
-  is named by ``clean_throwaway_id`` on the record and is removed while the record is ``pending``
+- The clean checkout (``role=clean``) of record time is recorded by ``diffstore`` in
+  ``throwaway_cleanups`` (role ``clean``, ``pending``) before anything is done with it, removed by
+  the stage right after the diff is stored or failed, and by this cleanup once its round is not
+  ``queued`` or ``running`` when the stage's own removal failed or the job died.
+- TODO(#29)/TODO(#31): the clean checkout of confirm time is named by
+  ``clean_throwaway_id`` on the record and is removed while the record is ``pending``
   or ``pushed`` (not ``pushing``). Both are selected from recorded ids, like the round
   throwaway; ``throwaway_cleanups.role`` already allows ``clean``.
 - TODO(#29): ``end_record`` calls ``Cleanup.run_pr`` after the transaction that ends a record.
@@ -150,6 +153,9 @@ class Cleanup:
             "   AND NOT EXISTS (SELECT 1 FROM throwaway_cleanups c"
             "                   WHERE c.throwaway_id = r.throwaway_id"
             "                   AND (c.state != 'pending' OR c.round != r.id))"
+            " UNION SELECT r.pr FROM rounds r JOIN throwaway_cleanups c ON c.round = r.id"
+            "  WHERE c.role = 'clean' AND c.state = 'pending'"
+            "  AND r.state NOT IN ('queued', 'running')"
             " UNION SELECT f.pr FROM forks f JOIN rounds r ON r.id = f.round"
             f"  WHERE f.state = 'round' AND r.state IN ({_TERMINAL_SQL})"
             " UNION SELECT p.pr FROM prs p JOIN forks f ON f.agent_id = p.base_agent"
@@ -214,11 +220,23 @@ class Cleanup:
             " ORDER BY coalesce(c.updated_at, 0), r.ended_at, r.id LIMIT ?",
             (pr, MAX_PER_PR),
         ).fetchall()
-        for round_id, wt in found:
+        items = [(round_id, wt, "round") for round_id, wt in found]
+        # the clean checkouts of record time (``diffstore.DiffStage``, role ``clean``): recorded
+        # before anything was done with them, removed once the round is not queued or running
+        # (the stage removes its own right after the diff; this is the leak path)
+        cleans = conn.execute(
+            "SELECT c.round, c.throwaway_id FROM throwaway_cleanups c JOIN rounds r"
+            " ON r.id = c.round WHERE r.pr = ? AND c.role = 'clean' AND c.state = 'pending'"
+            " AND r.state NOT IN ('queued', 'running')"
+            " ORDER BY c.updated_at, c.throwaway_id LIMIT ?",
+            (pr, MAX_PER_PR),
+        ).fetchall()
+        items += [(round_id, wt, "clean") for round_id, wt in cleans]
+        for round_id, wt, role in items:
             if self._call_timeout() is None:
                 return  # the rest stays pending for the next pass (the lease is not held long)
             lease.renew()
-            if self._one(lease, pr, round_id, wt, report):
+            if self._one(lease, pr, round_id, wt, report, role):
                 return  # a wtctl call timed out: one timeout per pass, not one per throwaway
 
     def _call_timeout(self) -> float | None:
@@ -237,11 +255,13 @@ class Cleanup:
         ).fetchone()
         return None if row is None else (row[0], row[1], row[2], row[3])
 
-    def _finish(self, lease: Lease, round_id: str, wt: str, state: str) -> None:
+    def _finish(
+        self, lease: Lease, round_id: str, wt: str, state: str, role: str = "round"
+    ) -> None:
         """Record the final state (``removed`` or ``skipped``)."""
         now = self._now()
         with lease.transaction() as conn:
-            self._write(conn, round_id, wt, state, None, None, now)
+            self._write(conn, round_id, wt, state, None, None, now, role)
 
     def _write(
         self,
@@ -252,6 +272,7 @@ class Cleanup:
         failed_passes: int | None,
         warned_at: float | None,
         now: float,
+        role: str = "round",
     ) -> None:
         existing = conn.execute(
             "SELECT failed_passes, warned_at FROM throwaway_cleanups WHERE throwaway_id = ?",
@@ -260,8 +281,8 @@ class Cleanup:
         if existing is None:
             conn.execute(
                 "INSERT INTO throwaway_cleanups (throwaway_id, round, role, state, failed_passes,"
-                " warned_at, updated_at) VALUES (?, ?, 'round', ?, ?, ?, ?)",
-                (wt, round_id, state, failed_passes or 0, warned_at, now),
+                " warned_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (wt, round_id, role, state, failed_passes or 0, warned_at, now),
             )
         else:
             conn.execute(
@@ -276,18 +297,20 @@ class Cleanup:
                 ),
             )
 
-    def _not_done(self, lease: Lease, round_id: str, wt: str) -> None:
+    def _not_done(self, lease: Lease, round_id: str, wt: str, role: str = "round") -> None:
         """One more pass without success: count it, and say so once when it keeps going."""
         row = self._row(wt)
         passes = (row[2] if row is not None else 0) + 1
         stuck = passes >= STUCK_AFTER and (row is None or row[3] is None)
         now = self._now()
         with lease.transaction() as conn:
-            self._write(conn, round_id, wt, "pending", passes, now if stuck else None, now)
+            self._write(conn, round_id, wt, "pending", passes, now if stuck else None, now, role)
         if stuck:
             self._warn("throwaway_stuck", wt)
 
-    def _one(self, lease: Lease, pr: str, round_id: str, wt: str, report: Report) -> bool:
+    def _one(
+        self, lease: Lease, pr: str, round_id: str, wt: str, report: Report, role: str = "round"
+    ) -> bool:
         """Look at one throwaway; True when a wtctl call timed out (the pass ends there)."""
         row = self._row(wt)
         if row is not None and row[0] != round_id:
@@ -298,25 +321,25 @@ class Cleanup:
             return False
         if not _WT_RE.fullmatch(wt):
             self._warn("unknown_throwaway", wt, pr=pr)
-            self._finish(lease, round_id, wt, "skipped")
+            self._finish(lease, round_id, wt, "skipped", role)
             report.skipped.append(wt)
             return False
         timeout = self._call_timeout()
         if timeout is None:
             return True  # the budget is spent: pending, not a failure
-        verdict = self._look(wt, round_id, timeout)
+        verdict = self._look(wt, round_id, timeout, role)
         if verdict in ("unreadable", "timeout"):
             report.failed.append(wt)
             self._warn("throwaway_unreadable", wt, pr=pr)
-            self._not_done(lease, round_id, wt)
+            self._not_done(lease, round_id, wt, role)
             return verdict == "timeout"
         if verdict == "foreign":
             self._warn("unknown_throwaway", wt, pr=pr)
-            self._finish(lease, round_id, wt, "skipped")
+            self._finish(lease, round_id, wt, "skipped", role)
             report.skipped.append(wt)
             return False
         if verdict == "gone":
-            self._finish(lease, round_id, wt, "removed")
+            self._finish(lease, round_id, wt, "removed", role)
             report.removed.append(wt)
             return False
         # the lease may have gone while wtctl was asked: remove nothing on a lease that is not ours
@@ -329,7 +352,7 @@ class Cleanup:
         outcome = self._remove(wt, timeout)
         lease.renew()
         if outcome == "removed":
-            self._finish(lease, round_id, wt, "removed")
+            self._finish(lease, round_id, wt, "removed", role)
             report.removed.append(wt)
             return False
         if outcome == "in_use":
@@ -337,10 +360,10 @@ class Cleanup:
         else:
             report.failed.append(wt)
             self._warn("throwaway_remove_failed", f"{wt}:{outcome}", pr=pr)
-        self._not_done(lease, round_id, wt)
+        self._not_done(lease, round_id, wt, role)
         return outcome == "timeout"
 
-    def _look(self, wt: str, round_id: str, timeout: float) -> str:
+    def _look(self, wt: str, round_id: str, timeout: float, role: str = "round") -> str:
         """``ours`` (remove it), ``gone``, ``foreign`` (a well-formed record that is not this
         round's throwaway), ``unreadable`` (nothing is decided) or ``timeout`` (unreadable, and
         wtctl did not answer in time)."""
@@ -359,7 +382,7 @@ class Cleanup:
             return "unreadable"
         if record["id"] == wt and record["state"] in TOMBSTONES:
             return "gone"
-        want = labels.throwaway_labels(role="round", round_id=round_id).labels
+        want = labels.throwaway_labels(role=role, round_id=round_id).labels
         if (
             record["id"] != wt
             or record["object_type"] != "throwaway"
