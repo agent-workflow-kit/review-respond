@@ -22,6 +22,7 @@ from tests.test_job import (
     artifact_file,
     good_artifact,
     make_round,
+    scene,  # noqa: F401 - fixture
     script_clean,
     script_reads,
     script_resume,
