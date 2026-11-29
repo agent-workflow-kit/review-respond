@@ -1229,3 +1229,35 @@ def test_the_stored_body_cut_never_splits_a_marker(env: Env) -> None:
     body = obj["body"]
     assert len(body) <= prstate.MAX_BODY_CHARS
     assert body.startswith("a<U+0000>") and body.endswith("<U+0000>")
+
+
+# ---- post-attention ineligible_comment ------------------------------------------------------
+
+
+def outbox_rows(env: Env) -> list[tuple[Any, ...]]:
+    return env.store.conn.execute(
+        "SELECT reason, json_extract(payload, '$.details.comment_count'), dedupe_key FROM outbox"
+    ).fetchall()
+
+
+@pytest.mark.parametrize("reason", ["unknown_author", "no_access"])
+def test_the_first_actionable_ineligible_comment_fires_one_event_when_enabled(
+    env: Env, reason: str
+) -> None:
+    env.hs = HandledSet(env.lease, attention_ineligible=True)
+    env.read(rc(), verdicts={CID: ineligible(reason)})
+    env.read(rc(), verdicts={CID: ineligible(reason)})
+    env.read(rc("gh:rc:c2"), rc(), verdicts={CID: ineligible(reason), "gh:rc:c2": ineligible(reason)})
+    assert [(r[0], r[1]) for r in outbox_rows(env)] == [("ineligible_comment", 1)]
+
+
+@pytest.mark.parametrize("reason", ["own", "bot", "unknown_access", "resolved", "minimized"])
+def test_non_actionable_reasons_fire_nothing(env: Env, reason: str) -> None:
+    env.hs = HandledSet(env.lease, attention_ineligible=True)
+    env.read(rc(), verdicts={CID: ineligible(reason)})
+    assert outbox_rows(env) == []
+
+
+def test_the_event_is_off_by_default(env: Env) -> None:
+    env.read(rc(), verdicts={CID: ineligible("no_access")})
+    assert outbox_rows(env) == []

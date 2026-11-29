@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from review_respond import labels, lineage
+from review_respond import store as store_mod
 from review_respond.errors import CliError
 from review_respond.store import Store, open_state_dir, pass_lease_key
 from tests.harness.adversarial import FORGED_AGENT_IDS
@@ -477,6 +478,13 @@ def test_three_failed_passes_report_teardown_refused_once(
     fork = lineage.get_fork(env.store.conn, FORK1)
     assert fork is not None and fork.state == "teardown_pending" and fork.failed_passes == 5
     assert fork.refused_at is not None
+    events = env.store.conn.execute(
+        "SELECT reason, object_id, json_extract(payload, '$.details.agent_id'), dedupe_key"
+        " FROM outbox WHERE reason = 'teardown_refused'"
+    ).fetchall()
+    assert [tuple(e) for e in events] == [
+        ("teardown_refused", env.pr, FORK1, f"{store_mod.pr_digest(env.pr)}.teardown_refused.0")
+    ]
 
 
 def test_exit_0_is_the_answer_whatever_the_body_says(env: Env, gateway: Any, fakes: Any) -> None:
