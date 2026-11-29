@@ -9,8 +9,8 @@ named by their sha256; the row keeps the hashes and ``show`` re-checks every fil
 
 Seams owned by later issues:
 
-- TODO(#30): ``reject``, ``edit`` and ``drop-reply`` write the record (``edited``, the new
-  ``content_sha256``, ``redone_at``); ``recordstate.dispatch`` is the table they consult.
+- ``reject``, ``edit`` and ``drop-reply`` (``recordcmd.py``, #30) write the record (``edited``,
+  the new ``content_sha256``, ``redone_at``, the reply statuses) through ``recordstate.dispatch``.
 - TODO(#31): ``end_record`` (reject, expiry, closed PR) with the round's settle in one
   transaction, ``Cleanup.run_pr`` after it and the ``remote_moved`` comparison.
 - TODO(#32), TODO(#33), TODO(#34), TODO(#35): ``confirm`` writes ``commit_shas``, ``commit_sha``,
