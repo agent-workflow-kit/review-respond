@@ -56,11 +56,35 @@ _SH = "/bin/sh"
 # stopped, so its pid, the group id, cannot be reused while a signal may still be sent. It lives
 # until the deadline even when the leader ended early (members that outlive it are stopped then),
 # always ends with SIGKILL to the group, and exits with the command's status (124 on a timeout).
+# Without ``os.waitid`` (CPython on macOS) the leader cannot be awaited unreaped, so a safe mode
+# runs instead: only the leader is bounded. A leader that ended early is reaped and no group is
+# signalled (its id may be reused); on a timeout the group gets SIGTERM, and SIGKILL only if the
+# leader (still unreaped, so the id is still ours) outlives the 2 s grace.
 _HOOK_WATCHDOG = (
     "import os, signal, subprocess, sys, time\n"
     "limit, cmd = float(sys.argv[1]), sys.argv[2]\n"
     "deadline = time.monotonic() + limit\n"
     "p = subprocess.Popen(['/bin/sh', '-c', cmd], start_new_session=True)\n"
+    "def code_of(code):\n"
+    "    return code if code >= 0 else 128 - code\n"
+    "if not hasattr(os, 'waitid'):\n"
+    "    while time.monotonic() < deadline:\n"
+    "        if p.poll() is not None:\n"
+    "            sys.exit(code_of(p.returncode))\n"
+    "        time.sleep(0.02)\n"
+    "    try:\n"
+    "        os.killpg(p.pid, signal.SIGTERM)\n"
+    "    except ProcessLookupError:\n"
+    "        pass\n"
+    "    try:\n"
+    "        p.wait(timeout=2.0)\n"
+    "    except subprocess.TimeoutExpired:\n"
+    "        try:\n"
+    "            os.killpg(p.pid, signal.SIGKILL)\n"
+    "        except ProcessLookupError:\n"
+    "            pass\n"
+    "        p.wait()\n"
+    "    sys.exit(124)\n"
     "def ended(until):\n"
     "    while True:\n"
     "        if os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None:\n"
@@ -84,7 +108,7 @@ _HOOK_WATCHDOG = (
     "code = p.wait()\n"
     "if timed_out:\n"
     "    code = 124\n"
-    "sys.exit(code if code >= 0 else 128 - code)\n"
+    "sys.exit(code_of(code))\n"
 )
 
 # Detached children this process started and has not seen end (``Gateway.start_detached``).

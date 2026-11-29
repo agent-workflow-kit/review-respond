@@ -657,3 +657,48 @@ def test_a_flood_then_exit_13_is_still_a_veto_even_with_the_override(
     cfg = config(pre_round=cmds(hook))
     result = runner(gateway, cfg, world).run_pre("pre-round", PRE_ROUND, override_escalation=True)
     assert result.verdict == "veto" and result.reason == "printed too much"
+
+
+# ---- the watchdog without os.waitid (macOS) ---------------------------------------------------
+
+
+def _run_fallback_watchdog(limit: float, command: str) -> int:
+    import subprocess
+    import sys
+
+    from review_respond.gateway import _HOOK_WATCHDOG
+
+    source = "import os\ndel os.waitid\n" + _HOOK_WATCHDOG
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", source, repr(limit), command], timeout=30, check=False
+    )
+    return done.returncode
+
+
+def test_the_fallback_watchdog_exits_with_the_status_of_an_early_leader_and_spares_members(
+    script: Callable[..., str], hookdir: Path
+) -> None:
+    pidfile = hookdir / "kept.pid"
+    hook = script("early", f'sleep 60 &\necho $! > "{pidfile}"\nexit 3')
+    member = 0
+    try:
+        assert _run_fallback_watchdog(20, hook) == 3
+        member = _wait_pid(pidfile)
+        os.kill(member, 0)  # no group was signalled: the member is still alive
+    finally:
+        if member:
+            _kill_recorded(member)
+
+
+def test_the_fallback_watchdog_stops_a_leader_that_ignores_the_term(hookdir: Path) -> None:
+    pidfile = hookdir / "stubborn.pid"
+    # the watchdog runs the command as the leader itself, so ``$$`` is the leader's pid
+    hook = f"trap '' TERM; echo $$ > \"{pidfile}\"; while :; do sleep 1; done"
+    leader = 0
+    try:
+        assert _run_fallback_watchdog(1, hook) == 124
+        leader = _wait_pid(pidfile)
+        assert _gone(leader), "the leader outlived the watchdog"
+    finally:
+        if leader:
+            _kill_recorded(leader)
