@@ -26,7 +26,7 @@ This plan implements [`interface.md`](interface.md) and [`design.md`](design.md)
 | `hgit.py` | 4 | the hardened-git module |
 | `confirm.py` | 4 | the confirm order, push recovery and replies |
 | `cron.py`, `validate.py` | 5 | the managed crontab block, offline validation |
-| `plugin/` | 6 | the bundled plugin: skill and reference marker |
+| `plugin/` | 6 | the bundled plugin: the skill and its marker string |
 
 ## Stage 0: Scaffold, config, store, gateway
 
@@ -73,7 +73,7 @@ This plan implements [`interface.md`](interface.md) and [`design.md`](design.md)
 ## Stage 6: Plugin, live suite, release readiness
 
 **Goal**: A usable 0.x.
-**Success Criteria**: the bundled `respond-to-review` skill and reference marker; a documented permission profile; the `live` suite passes on the maintainer's machines (Linux, WSL); a macOS checklist is written; README quick start verified end to end against real siblings.
+**Success Criteria**: the bundled `respond-to-review` skill and its marker string (equal to `job.SKILL_MARKER`); a documented permission profile; the `live` suite passes on the maintainer's machines (Linux, WSL); a macOS checklist is written; README quick start verified end to end against real siblings.
 **Tests**: the `live` suite; a manual end-to-end round on a real PR.
 **Status**: Not Started
 

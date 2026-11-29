@@ -1,5 +1,5 @@
 {
   "name": "review-respond",
   "version": "0.0.0",
-  "description": "Default skills for review-respond: respond-to-review."
+  "description": "Default skills for review-respond: the respond-to-review skill, which addresses fenced review comments and files one JSON artifact."
 }
