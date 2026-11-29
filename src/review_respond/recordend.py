@@ -144,7 +144,7 @@ def note_moved(lease: Lease, record_id: str, head_sha: str) -> bool:
     """``remote_moved`` of ``check``: store ``head_sha`` as the record's ``moved_head`` when the
     PR's head differs from the record's, from the last head noted and from every commit of ours
     (``commit_shas``), for a ``pending`` record that has a diff. True when it was stored: the
-    event ``post-attention`` ``remote_moved`` is queued in the same transaction, once per new head."""
+    event ``post-attention`` ``remote_moved`` is queued in the same transaction (once per head)."""
     store = lease.store
     first = get_record(store.conn, record_id)
     if first is None:
@@ -205,8 +205,12 @@ def queue_incomplete(lease: Lease, record_id: str) -> bool:
             return False
         return (
             outbox.queue_attention(
-                conn, object_type="pending", object_id=rec.id, reason="confirm_incomplete",
-                details={"pending_id": rec.id}, now=float(store.clock.now().timestamp()),
+                conn,
+                object_type="pending",
+                object_id=rec.id,
+                reason="confirm_incomplete",
+                details={"pending_id": rec.id},
+                now=float(store.clock.now().timestamp()),
                 once=True,
             )  # fmt: skip
             is not None

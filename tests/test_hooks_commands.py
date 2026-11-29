@@ -15,10 +15,12 @@ import pytest
 from review_respond import confirm as confirm_mod
 from review_respond import recordcmd
 from tests.harness import schemas
+from tests.harness.agents import original, show_doc
+from tests.harness.builders import pr_item
 from tests.harness.plugin import World
 from tests.test_check import (
-    PR7,
     AGENT,
+    PR7,
     log_events,
     one_comment,
     one_pr_pass,
@@ -30,12 +32,11 @@ from tests.test_check import (
     sql,
     write_config,
 )
-from tests.test_confirm import arm, confirm, rec, script_comments as confirm_comments, script_pr
+from tests.test_confirm import arm, confirm, rec, script_pr
+from tests.test_confirm import script_comments as confirm_comments
 from tests.test_record_commands import audit_lines
 from tests.test_respond import prepared, respond_cmd, rounds_of, script_reads
 from tests.test_rounds_cli import Harness, config, seeded, state  # noqa: F401
-from tests.harness.agents import original, show_doc
-from tests.harness.builders import pr_item
 
 
 def hook(world: World, name: str, body: str) -> str:
@@ -52,9 +53,7 @@ def recorder(world: World, name: str, code: int = 0, out: str = "") -> tuple[str
 
 
 def cfg(world: World, **hooks: str) -> Path:
-    return write_config(
-        world, hooks={k.replace("_", "-"): [{"cmd": v}] for k, v in hooks.items()}
-    )
+    return write_config(world, hooks={k.replace("_", "-"): [{"cmd": v}] for k, v in hooks.items()})
 
 
 def events(world: World) -> list[tuple[str, str]]:
@@ -131,9 +130,7 @@ def test_an_escalation_creates_no_round_and_fires_escalated_with_cause_hook(
     assert pr_of(doc, PR7)["state"] == "waiting"
     assert block_reason(world) == "hook_escalated"
     assert sql(world, "SELECT count(*) FROM rounds") == [(0,)]
-    found = [
-        r for r in sql(world, "SELECT payload FROM outbox WHERE reason = 'escalated'")
-    ]
+    found = [r for r in sql(world, "SELECT payload FROM outbox WHERE reason = 'escalated'")]
     (payload,) = [json.loads(r[0]) for r in found]
     assert payload["details"] == {"cause": "hook"} and payload["object_type"] == "pr"
     # step 6 delivered it in the same pass (the last event the post hook saved)

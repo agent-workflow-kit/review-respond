@@ -86,7 +86,9 @@ def _decisions(stdout: str) -> list[str]:
     if not isinstance(doc, dict):
         return []
     value = doc.get(DECISION_KEY)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-    items: list[Any] = [value] if isinstance(value, str) else value if isinstance(value, list) else []  # pyright: ignore[reportUnknownVariableType]
+    items: list[Any] = (
+        [value] if isinstance(value, str) else value if isinstance(value, list) else []
+    )  # pyright: ignore[reportUnknownVariableType]
     try:
         return check_decision_ids([i for i in items if isinstance(i, str)])
     except CliError:
@@ -158,7 +160,13 @@ class HookRunner:
         )
 
     def _emit(
-        self, hook: str, object_id: str, code: int | None, timed_out: bool, started: float, **more: object
+        self,
+        hook: str,
+        object_id: str,
+        code: int | None,
+        timed_out: bool,
+        started: float,
+        **more: object,
     ) -> None:
         if self.log is None:
             return
@@ -312,9 +320,7 @@ def _update(
         )
 
 
-def apply_verdict(
-    conn: sqlite3.Connection, pr: str, verdict: PreResult, *, now: float
-) -> bool:
+def apply_verdict(conn: sqlite3.Connection, pr: str, verdict: PreResult, *, now: float) -> bool:
     """A ``pre-round`` veto or escalation, in the caller's transaction: the PR gets block
     ``hook_vetoed`` or ``hook_escalated`` when it has no block (an existing block stays), and a
     new ``hook_escalated`` block queues ``post-attention`` ``escalated`` (cause ``hook``). True

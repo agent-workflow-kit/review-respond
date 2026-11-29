@@ -483,7 +483,8 @@ def test_a_once_marker_stays_while_its_record_exists(store: Store, rig: Rig) -> 
     sql(
         store,
         "INSERT INTO outbox (event_id, hook, object_type, object_id, reason, dedupe_key, payload,"
-        " created_at, delivered_at) VALUES (?, 'post-attention', 'pending', ?, 'confirm_incomplete',"
+        " created_at, delivered_at) VALUES (?, 'post-attention', 'pending', ?,"
+        " 'confirm_incomplete',"
         " 'k', '{}', 1, ?)",
         "ev-" + "k" * 16, K1, OLD,
     )  # fmt: skip

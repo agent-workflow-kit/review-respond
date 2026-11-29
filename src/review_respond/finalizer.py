@@ -20,7 +20,8 @@ PR's lease; nothing here writes a round row.
 round that is already ``pending``, so no ``running`` round is in its way (``confirm.py``).
 
 Seams: the ``post-attention`` ``failed`` / ``job_lost`` / ``escalated`` events are queued by the
-default end step of the ending transitions (``outbox.end_step``); the cleanup of throwaways and forks of an ended round is
+default end step of the ending transitions (``outbox.end_step``); the cleanup of throwaways
+and forks of an ended round is
 ``cleanup.py`` (#26), which ``check`` runs after the finalizer (``show`` leaves it to the next
 ``check``). ``Job.check_done`` builds the stored diff (#28) and records it: a done round with a
 valid artifact becomes ``pending`` in one transaction, so a later pass never runs the stage again.

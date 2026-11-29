@@ -16,7 +16,8 @@ Boundaries (what this module does not do):
   pending record, the comments ``handled`` and the round ``pending`` are one transaction
   (``Rounds.to_pending`` with ``pending.insert_record``); then the round throwaway gets the
   ``pending=<id>`` label (best effort). The round no longer runs, so the finalizer never repeats
-  the stage. ``post-pending`` is queued with the record. The job removes its prompt and profile files.
+  the stage. ``post-pending`` is queued with the record. The job removes its prompt and profile
+  files.
 - ``post-attention`` is queued by the default ``extra`` step of each ending transition
   (``outbox.end_step``).
 - Throwaway removal and the fork marks of an ended round are ``cleanup.py`` (#26): the job runs

@@ -281,9 +281,7 @@ class Gateway:
         _check_text(cmd, "hook command")
         return " " + cmd if cmd.startswith("-") else cmd  # `sh -c -x` would read an option
 
-    def run_hook(
-        self, cmd: str, payload: str, *, env: Mapping[str, str], timeout: float
-    ) -> Result:
+    def run_hook(self, cmd: str, payload: str, *, env: Mapping[str, str], timeout: float) -> Result:
         """Run a configured hook command: ``/bin/sh -c <cmd>`` (no template substitution) in its
         own process group, the payload on stdin, the given environment only, both output streams
         capped at ``HOOK_OUTPUT_CAP`` (a flood stops the group, ``Result.overflow``) and a timeout

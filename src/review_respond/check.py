@@ -17,7 +17,8 @@ Seams owned by later issues:
   and resolves held jobs of escalated rounds (`finalizer.py`). The rounds of closed or merged PRs
   are stopped first, by the same function as `stop` (`stop.py`, actor `auto:review-respond`,
   `cancel_reason: pr_closed`) under the PR's lease taken without waiting; `post-attention`
-  `pr_closed` is queued when each round ends (`outbox.end_step`). Right after, `pending` records that expired or whose PR closed
+  `pr_closed` is queued when each round ends (`outbox.end_step`). Right after, `pending`
+  records that expired or whose PR closed
   are ended by `recordend.end_record` (expiry first), each under its PR's lease taken without
   waiting; `pushing` and `pushed` records are never ended (`confirm_incomplete` is logged for the
   old ones). The cleanup (`cleanup.py`: throwaway removal, fork marks, unknown throwaways, temp
@@ -343,7 +344,9 @@ class _Pass:
                 apply_verdict(tx, result.pr, verdict, now=self.now())
             result.errors.append("vetoed" if verdict.verdict == "veto" else "escalated")
             result.state = prstate.derive(conn, self.settings, result.pr, self.now()).state
-            self._log_state(result, "hook_" + ("vetoed" if verdict.verdict == "veto" else "escalated"))
+            self._log_state(
+                result, "hook_" + ("vetoed" if verdict.verdict == "veto" else "escalated")
+            )
             return False
         machine = rounds.Rounds(lease, log=self.ctx.log)
         try:

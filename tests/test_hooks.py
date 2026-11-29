@@ -1,3 +1,4 @@
+# ruff: noqa: F811
 """The hook runner: pre-hook outcomes, the environment and stdin contract, timeouts, and the
 at-least-once outbox delivery (docs/interface.md: Hooks). Hooks are scripts a test writes under
 its private directory; the guard allows ``/bin/sh -c <plain path>``."""
@@ -84,7 +85,9 @@ def test_the_payload_is_on_stdin_and_the_environment_is_documented(
     assert json.loads((hookdir / "seen.json").read_text()) == PRE_ROUND
     schemas.validate("review-respond/hooks/pre-round.json", PRE_ROUND)
     seen = dict(
-        line.split("=", 1) for line in (hookdir / "seen.env").read_text().splitlines() if "=" in line
+        line.split("=", 1)
+        for line in (hookdir / "seen.env").read_text().splitlines()
+        if "=" in line
     )
     assert seen["REVIEW_RESPOND_HOOK"] == "pre-round"
     assert seen["REVIEW_RESPOND_ID"] == PRE_ROUND["object_id"]
@@ -170,9 +173,7 @@ def test_a_veto_beats_an_escalation_even_with_the_override(
     assert result.verdict == "veto"
 
 
-def test_a_signal_death_vetoes(
-    gateway: Gateway, world: World, script: Callable[..., str]
-) -> None:
+def test_a_signal_death_vetoes(gateway: Gateway, world: World, script: Callable[..., str]) -> None:
     cfg = config(pre_round=cmds(script("a", "kill -9 $$")))
     assert runner(gateway, cfg, world).run_pre("pre-round", PRE_ROUND).verdict == "veto"
 
@@ -208,7 +209,9 @@ def test_a_flood_of_output_vetoes(
 def test_the_reason_is_sanitized_and_cut(
     gateway: Gateway, world: World, script: Callable[..., str]
 ) -> None:
-    cfg = config(pre_round=cmds(script("a", "printf '\\033[31mred\\033[0m %.0s' $(seq 1 2000) >&2; exit 1")))
+    cfg = config(
+        pre_round=cmds(script("a", "printf '\\033[31mred\\033[0m %.0s' $(seq 1 2000) >&2; exit 1"))
+    )
     result = runner(gateway, cfg, world).run_pre("pre-round", PRE_ROUND)
     assert result.reason is not None and "\x1b" not in result.reason and len(result.reason) <= 512
 
@@ -321,7 +324,10 @@ def test_a_stuck_event_holds_back_only_its_own_object(
     )
     report = deliver(env, gateway, cfg, world)
     assert (report.delivered, report.failed, report.held) == (1, 1, 1)
-    flags = {row[1] for row in env.store.conn.execute("SELECT hook, delivered_at IS NOT NULL FROM outbox")}
+    flags = {
+        row[1]
+        for row in env.store.conn.execute("SELECT hook, delivered_at IS NOT NULL FROM outbox")
+    }
     assert flags == {0, 1}
 
 

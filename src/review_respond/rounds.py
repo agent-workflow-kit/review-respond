@@ -424,7 +424,8 @@ class Rounds:
                 raise CliError("internal", "could not find a free round id")
             conn.execute(
                 "INSERT INTO rounds (id, pr, number, state, trigger_kind, forced,"
-                " include_existing, note_sha256, base_agent_id, created_at, skill, mode, decision_ids)"
+                " include_existing, note_sha256, base_agent_id, created_at, skill, mode,"
+                " decision_ids)"
                 " VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (rid, pr, number, trigger, int(forced), int(include_existing), note_sha256,
                  base_agent_id, self._now(), skill, mode, json.dumps(list(decision_ids))),

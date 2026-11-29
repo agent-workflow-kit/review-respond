@@ -47,7 +47,10 @@ _DETAILS: Final[dict[str, tuple[frozenset[str], dict[frozenset[str], frozenset[s
 
 
 def _spec(
-    reason: str, objects: set[str], required: set[str], optional: set[str] = frozenset()  # type: ignore[assignment]
+    reason: str,
+    objects: set[str],
+    required: set[str],
+    optional: set[str] = frozenset(),  # type: ignore[assignment]
 ) -> None:
     _DETAILS[reason] = (frozenset(objects), {frozenset(required): frozenset(optional)})
 
@@ -220,9 +223,7 @@ def queue_attention(
 
     def build(event_id: str) -> dict[str, Any]:
         payload = _envelope(conn, "post-attention", object_type, object_id, event_id)
-        payload.update(
-            reason=reason, details=dict(details), reads_third_party=True, tainted=True
-        )
+        payload.update(reason=reason, details=dict(details), reads_third_party=True, tainted=True)
         return payload
 
     return _insert(

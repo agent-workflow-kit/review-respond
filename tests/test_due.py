@@ -1064,8 +1064,7 @@ def queued_events(store: Store) -> list[tuple[str, str, dict[str, Any]]]:
     return [
         (r[0], r[1], json.loads(r[2]))
         for r in store.conn.execute(
-            "SELECT reason, dedupe_key, json_extract(payload, '$.details') FROM outbox"
-            " ORDER BY seq"
+            "SELECT reason, dedupe_key, json_extract(payload, '$.details') FROM outbox ORDER BY seq"
         )
     ]
 

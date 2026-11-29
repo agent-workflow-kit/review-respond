@@ -31,9 +31,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from . import outbox
 from .artifact import Artifact
 from .diffstore import Flag, StoredDiff
-from . import outbox
 from .errors import CliError
 from .store import StateDir
 

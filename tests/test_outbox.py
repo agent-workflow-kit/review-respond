@@ -1,3 +1,4 @@
+# ruff: noqa: F811
 """The hook outbox, queue side: every event is queued in the transaction of its cause, once per
 episode, with a payload that validates against ``schemas/hooks/`` (docs/interface.md: Hooks)."""
 

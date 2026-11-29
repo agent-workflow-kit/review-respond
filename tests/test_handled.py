@@ -1247,7 +1247,9 @@ def test_the_first_actionable_ineligible_comment_fires_one_event_when_enabled(
     env.hs = HandledSet(env.lease, attention_ineligible=True)
     env.read(rc(), verdicts={CID: ineligible(reason)})
     env.read(rc(), verdicts={CID: ineligible(reason)})
-    env.read(rc("gh:rc:c2"), rc(), verdicts={CID: ineligible(reason), "gh:rc:c2": ineligible(reason)})
+    env.read(
+        rc("gh:rc:c2"), rc(), verdicts={CID: ineligible(reason), "gh:rc:c2": ineligible(reason)}
+    )
     assert [(r[0], r[1]) for r in outbox_rows(env)] == [("ineligible_comment", 1)]
 
 
