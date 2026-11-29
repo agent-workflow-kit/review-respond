@@ -15,9 +15,9 @@ command that made it (``_job``) and in every ``check``, until it has succeeded.
   and ``round`` of that round. Any other record is ``skipped`` for good with the warning
   ``unknown_throwaway``. A round stays ``pending`` while its record is ``pending``, ``pushing`` or
   ``pushed``, so a terminal round implies a terminal record (one transaction,
-  ``recordend.end_record``); the selection also checks the ``records`` table, so an open record never loses its
-  round throwaway whatever the round's state says. ``wtctl`` refuses a throwaway something still
-  uses (exit 20 ``in_use``): that is
+  ``recordend.end_record``); the selection also checks the ``records`` table, so an open record
+  never loses its round throwaway whatever the round's state says. ``wtctl`` refuses a
+  throwaway something still uses (exit 20 ``in_use``): that is
   retried every pass and never an error; ``throwaway_stuck`` is logged once after ``STUCK_AFTER``
   passes without success, and the retries go on. Exit 0 and exit 10 (``not_found``) both mean it
   is gone.

@@ -93,7 +93,9 @@ def states(sc: Scene) -> tuple[str, str]:
 
 def pending_events(world: World) -> list[tuple[str, str, str]]:
     return [
-        (e["from"], e["to"], e["reason"]) for e in log_events(world) if e["event"] == "pending_state"
+        (e["from"], e["to"], e["reason"])
+        for e in log_events(world)
+        if e["event"] == "pending_state"
     ]
 
 

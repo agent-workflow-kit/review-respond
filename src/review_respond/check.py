@@ -390,9 +390,7 @@ class _Pass:
             if rec.state != "pending" or (only is not None and rec.pr != only):
                 continue
             self.lease.renew()
-            self._guard(
-                f"record:{rec.id}", lambda r=rec: self._end_one(cleaner, r.id, r.pr)
-            )
+            self._guard(f"record:{rec.id}", lambda r=rec: self._end_one(cleaner, r.id, r.pr))
 
     def _end_one(self, cleaner: Cleanup, record_id: str, pr: str) -> None:
         with self.scope(pr) as free:

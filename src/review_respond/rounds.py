@@ -22,8 +22,10 @@ Seams owned by later issues:
 - TODO(#24): job placement, the queued reconcile (``reconcile_lost`` is its write) and the
   finalizer (``finish_run`` is its write); ``show``'s ``finalize`` member stays null until then.
 - ``to_pending(extra=...)`` runs the pending record's insert (``pending.insert_record``) in the
-  transaction; ``settle_pending`` is called inside the record's transaction (``recordend.end_record``); ``round_facts.record_open`` reads the records table and also counts a round
-  that is ``pending`` (a round stays pending while its record is pending, pushing or pushed).
+  transaction; ``settle_pending`` is called inside the record's transaction
+  (``recordend.end_record``); ``round_facts.record_open`` reads the records table and also
+  counts a round that is ``pending`` (a round stays pending while its record is pending, pushing
+  or pushed).
 - TODO(#37): ``post-pending`` and ``post-attention`` (``escalated``, ``failed``, ``job_lost``,
   the third ``read_failed``) are queued by the ``extra`` step of the ending transition
   (``to_escalated``, ``to_failed``, ``to_canceled``, ``finish_run``, ``reconcile_lost``,

@@ -61,8 +61,8 @@ def ending(rec: Record, host_state: str, now: float) -> str | None:
 
 
 def incomplete(conn: sqlite3.Connection, now: float) -> list[Record]:
-    """``pushing`` and ``pushed`` records whose ``pending_ttl`` has run out (``confirm_incomplete``),
-    oldest first."""
+    """``pushing`` and ``pushed`` records whose ``pending_ttl`` has run out
+    (``confirm_incomplete``), oldest first."""
     if not has_records(conn):
         return []
     ids = [
@@ -121,9 +121,8 @@ def end_record(
             {"pending": rec.id, "from": "pending", "to": to, "reason": _REASONS[to]},
         )
         if round_moved:
-            log.emit(
-                "round_state", {"round": rec.round, "from": "pending", "to": to, "reason": "settled"}
-            )
+            settled = {"round": rec.round, "from": "pending", "to": to, "reason": "settled"}
+            log.emit("round_state", settled)
         else:
             log.warning("round_not_pending", round=rec.round, pr=rec.pr)
     if cleanup is not None:
