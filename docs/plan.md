@@ -54,7 +54,7 @@ This plan implements [`interface.md`](interface.md) and [`design.md`](design.md)
 **Goal**: A validated round becomes a pending confirmation with a diff the user can read.
 **Success Criteria**: clean checkout, extraction and hardened `add` and `diff --cached` produce the stored diff, its hash and the flags list; the record, `pending`, `show`, `edit`, `drop-reply`, `reject` (with `--redo`) and expiry follow the state tables; the content hash covers diff, message and replies.
 **Tests**: golden diffs including binary, renames, case-folding and hidden-change fixtures; `extract` refusals (atomic) and its known gaps; edit by an automatic actor refused; expiry and closed-PR sweeps.
-**Status**: Not Started
+**Status**: In Progress (the stored diff, flags and off-limits paths #28 done; the pending record and the rest follow)
 
 ## Stage 4: Hardened git and confirm
 

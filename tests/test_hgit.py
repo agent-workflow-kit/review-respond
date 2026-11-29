@@ -264,7 +264,7 @@ def test_run_refuses_the_subcommands_that_have_their_own_method(hg: HardenedGit,
 # ---- injected flags and option refusal ---------------------------------------------------------
 
 
-GUARDS = ["--no-ext-diff", "--ignore-submodules=all", "--no-textconv", "--no-renames"]
+GUARDS = ["--no-ext-diff", "--ignore-submodules=none", "--no-textconv", "--no-renames"]
 PATCH = ["--text", "--full-index", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]
 
 

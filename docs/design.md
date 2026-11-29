@@ -98,6 +98,7 @@ Every verified item becomes a `live` or process regression test (Test strategy);
 | `detect.py` | listing, comment reads, the eligibility rules, the handled set |
 | `due.py` | the due rule, the settle clock, the stored PR block |
 | `rounds.py` | round states, due checks, lineage, job submission, the queued reconcile, finalizing and cleanup |
+| `diffstore.py` | the stored diff stage (clean checkout, extract, hardened `add` and `diff --cached`), the flags and the off-limits matcher |
 | `job.py` | the hidden `_job` command: throwaway, prompt, fork, artifact, stored diff |
 | `prompt.py` | fenced prompt building and the one sanitizer |
 | `artifact.py` | strict artifact validation |
@@ -136,3 +137,7 @@ A TUI, interactive forks, fork PRs, automatic replies and pushes (a 1.x item), a
 ## Deviations from the design session
 
 Review of the first design changed these decisions: fork PRs get no round in 0.x; the automatic modes (`auto_reply`, `auto_push`) and the gatectl dependency moved to 1.x; no file mode is carried from the round; fresh sessions are opted in only by `repos.<id>.respond_fresh`, not by a PR label (anyone with triage rights can set a label); detection has no `updated_since` cursor and reads every open PR each pass; comments that existed before the first pass are recorded without being answered and later ones are answered; and review-respond's dedupe keys, base switch and label rules were tightened. A second review added: no automatic retry of a failed round, a reply to a deleted comment is skipped, and the default branch is read from the remote.
+
+## Stored diff decisions (#28)
+
+Chosen at the conservative reading where the interface is silent: `extract` is trusted only after review-respond compares its report with its own lists (written paths equal the changed files, deleted paths are listed ones); a path git refuses to stage (ignored, inside a submodule) fails the round `diff_failed` rather than being dropped; a deleted path that is `absent` in the clean checkout is not staged (git would fail on it); the stored diff is kept in memory until the pending record (#29) writes it as a stored file named by its sha256, and until then a done round stays `running` and the stage runs again in the finalizer (a known cost: a network clean checkout, an extract, git and a removal per pass, until #29 stores the result and removes the re-run); the clean checkout is recorded in `throwaway_cleanups` (role `clean`) rather than in a new column; flag `line` numbers are lines of the stored diff, message or reply body.

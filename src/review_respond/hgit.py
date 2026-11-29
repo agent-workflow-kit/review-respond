@@ -227,7 +227,9 @@ _INJECTED_PREFIXES: dict[str, tuple[str, ...]] = {"diff": ("-M", "-C", "-B")}
 _LISTING_FORMATS = frozenset(
     {"--name-status", "--numstat", "--name-only", "--raw", "--stat", "--quiet"}
 )
-_DIFF_GUARDS = ("--no-ext-diff", "--ignore-submodules=all", "--no-textconv", "--no-renames")
+# ``--ignore-submodules=none``: a staged gitlink change must show in every listing (``all`` hid it
+# from ``--name-status`` and ``--quiet`` while the commit would still carry the pointer change).
+_DIFF_GUARDS = ("--no-ext-diff", "--ignore-submodules=none", "--no-textconv", "--no-renames")
 _PATCH_FLAGS = ("--text", "--full-index", "--no-color", "--src-prefix=a/", "--dst-prefix=b/")
 _COMMIT_GUARDS = ("--no-gpg-sign", "--no-verify", "--cleanup=verbatim")
 _PUSH_FLAGS = ("--porcelain", "--no-verify", "--no-recurse-submodules", "--no-follow-tags")
