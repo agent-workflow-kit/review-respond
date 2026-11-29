@@ -1,3 +1,4 @@
+# ruff: noqa: F811
 """The cleanup of the clean checkouts of record time (``role=clean`` rows that
 ``diffstore.record_clean`` writes): a leak of the stage is removed once the round is no longer
 queued or running, never while it runs, and only when wtctl says the record is that round's
@@ -13,8 +14,8 @@ from tests.harness.throwaways import record
 from tests.test_cleanup import (
     WT1,
     cleaner,  # noqa: F401 - fixture
-    env,  # noqa: F401 - fixture
     ended,
+    env,  # noqa: F401 - fixture
     remove_calls,
     rows,
     script_remove,
