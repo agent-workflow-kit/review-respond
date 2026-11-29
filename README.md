@@ -2,56 +2,33 @@
 
 Respond to review comments on your own pull requests, with fixes and replies you confirm.
 
+review-respond is an awkit L3 (workflow) tool. It works fully standalone at a terminal: it does not need the `awkit` harness. This README is a guide; the normative rules, exact JSON shapes and every edge case are in [`docs/interface.md`](docs/interface.md), and the guide links into it instead of repeating it.
+
 ## Status
 
-Designed; not yet implemented. The interface is [`docs/interface.md`](docs/interface.md) (version 0.1.0-design) and the design is [`docs/design.md`](docs/design.md).
-
-## Layer
-
-L3 (workflow)
+Version 0.x, in progress. Detection, rounds and the session safety settings work; the confirmation half does not yet: nothing in this version commits, pushes or posts anything on your behalf. [Commands](#commands) marks every command that is **planned** and not yet implemented, so this README never claims more than the code does. The design is [`docs/design.md`](docs/design.md) and the staged plan is [`docs/plan.md`](docs/plan.md).
 
 ## What it does
 
 - Finds your open PRs on the hosts you configure and reads their comments through forgectl. Only comments from reviewers you list or from accounts with write access start work; your own comments, bots and everyone else's are recorded and never shown to the agent. Review bodies are not read in 0.x (a review's inline comments are), and a PR whose head lives in a fork gets no round of any kind.
 - Waits for a short quiet period, then runs one round per PR: it creates a throwaway checkout at the PR head and forks the PR's agent session into it, with the eligible comments as fenced data. The fork cannot stage, commit, push or reach the network.
 - The fork edits files and reports replies, the files it changed or deleted and a proposed commit message. That becomes a pending confirmation with the diff computed in a clean checkout.
-- `confirm` acts only on what you saw: it rebuilds the clean checkout, refuses if the diff changed or the content hash you saw differs, commits with your identity through hardened git, pushes fast-forward only to the PR head ref and then posts the replies through pr-comment.
-- Every reply and push needs your `confirm`. Automatic replies and pushes are planned for a later version.
-
-## Commands
-
-```text
-review-respond check
-review-respond respond <pr> [--force] [--include-existing] [--note-file F] [--skill S] [--mode headless|interactive] [--override-escalation]
-review-respond list [--state S] [--repo ID] [--waiting]
-review-respond show <pr | round id | pending id>
-review-respond pending
-review-respond confirm <id> [--allow-sensitive] [--expect SHA] [--override-escalation]  (alias: approve)
-review-respond reject <id> [--redo]
-review-respond edit <id> [--reply COMMENT_ID --body-file F] [--message-file F]
-review-respond drop-reply <id> <comment_id>
-review-respond stop <round>
-review-respond cron install|uninstall
-review-respond export | prune | validate
-```
-
-All commands support `--json`. Free text comes from files or stdin. The full contract, exit codes (including 22 `nothing_to_respond`) and refusal reasons are in [`docs/interface.md`](docs/interface.md).
+- `confirm` (planned) acts only on what you saw: it rebuilds the clean checkout, refuses if the diff changed or the content hash you saw differs, commits with your identity through hardened git, pushes fast-forward only to the PR head ref and then posts the replies through pr-comment.
+- Every reply and push needs your `confirm`. Automatic replies and pushes are planned for a later version (1.x); in 0.x review-respond never pushes or posts without you.
 
 ## Dependencies
 
-- `forgectl` (reads; binding A): `uv tool install git+https://github.com/agent-workflow-kit/forgectl`
-- `agent-spawn` (finds and forks agents; binding A): `uv tool install git+https://github.com/agent-workflow-kit/agent-spawn`
-- `pr-comment` (posts replies; binding A): `uv tool install git+https://github.com/agent-workflow-kit/pr-comment`
-- `wtctl` (throwaway checkouts and file extraction; binding A): `uv tool install git+https://github.com/agent-workflow-kit/wtctl`
+- Python 3.12 or newer (the tool is a Python package; `uv tool install` fetches one if needed).
+- `forgectl` 0.55.2 or newer (reads; binding A): `uv tool install git+https://github.com/agent-workflow-kit/forgectl`
+- `agent-spawn` 0.34.0 or newer (finds and forks agents; binding A): `uv tool install git+https://github.com/agent-workflow-kit/agent-spawn`
+- `pr-comment` 0.33.0 or newer (posts replies; binding A): `uv tool install git+https://github.com/agent-workflow-kit/pr-comment`
+- `wtctl` 0.31.0 or newer (throwaway checkouts and file extraction; binding A): `uv tool install git+https://github.com/agent-workflow-kit/wtctl`
 - `git` 2.34 or newer (hardened commit and push; binding A)
-- `claude-session` and Claude Code, through agent-spawn, with `bubblewrap` and `socat` on Linux and WSL (the respond kind needs the sandbox): `uv tool install --link-mode=copy git+https://github.com/agent-workflow-kit/claude-session` (the copy mode is required: the sandboxed kind refuses to launch from a linked install)
-- `jobsctl` (optional, binding A): `uv tool install git+https://github.com/agent-workflow-kit/jobsctl`; without it a detached job runs under an internal cap
+- `claude-session` 0.45.2 or newer and Claude Code, through agent-spawn, with `bubblewrap` and `socat` on Linux and WSL (the respond kind needs the sandbox; macOS uses its built-in Seatbelt sandbox and needs nothing extra): `uv tool install --link-mode=copy git+https://github.com/agent-workflow-kit/claude-session` (the copy mode is required: the sandboxed kind refuses to launch from a linked install)
+- `jobsctl` 0.32.1 or newer (optional, binding A): `uv tool install git+https://github.com/agent-workflow-kit/jobsctl`; without it a detached job runs under an internal cap
+- `cron` (a `crontab` program), only for `review-respond cron install`.
 
-A missing or too-old sibling stops the command with a message naming its install command. The minimum versions are in the interface's Dependencies table.
-
-## Setup
-
-review-respond keeps a throwaway checkout for every pending confirmation. Keep wtctl from removing them by setting these in wtctl's config: `prune.protect_labels` includes `app`, and `throwaway.max_age` is null or longer than review-respond's `pending_ttl`. `review-respond validate` does not check wtctl's configuration; a removed throwaway makes `confirm` exit 12 `throwaway_missing`, and `reject --redo` starts again.
+A missing or too-old sibling stops the command with a message naming its install command. The minimum versions are the Minimum column of the interface's [Dependencies](docs/interface.md#dependencies) table; a test keeps this list equal to it. Set up forgectl's hosts and tokens first: review-respond holds no host credentials of its own for reading.
 
 ## Install
 
@@ -59,13 +36,202 @@ review-respond keeps a throwaway checkout for every pending confirmation. Keep w
 uv tool install git+https://github.com/agent-workflow-kit/review-respond
 ```
 
-## Configuration
+For development, clone the repository, run `uv sync` and use `uv run review-respond ...`.
 
-`~/.config/review-respond/config.yaml` (plus `config.d/*.yaml`), documented key by key in `config.example.yaml`. Credentials for the push are named in config (`hosts.<host>.token_env` or `token_command`) and read from the environment. Environment overrides: the interface's Environment variables section lists the few keys `REVIEW_RESPOND_<KEY>` can set.
+## Quick start
+
+The hosts, repositories and names below are placeholders. Add `--json` whenever a script reads the output; the human text has no stability guarantee.
+
+1. Install the dependencies above (including the sandbox prerequisites) and this tool.
+2. Write a minimal config (see [Minimal configuration](#minimal-configuration)) to `~/.config/review-respond/config.yaml`. The file and its directory must be owned by you and not writable by group or others, because hooks run from this config.
+3. Check that everything is in place. It is offline and read-only; it never prompts and never sends anything:
+
+   ```sh
+   review-respond validate
+   ```
+
+   It reports, in order, the `config`, `state`, `dependencies`, `sandbox`, `cron_path` and `credentials` checks. A failed check exits 12 and names the problem. The `sandbox` check asks claude-session whether the sandbox works for the `respond` kind (it runs nothing inside it); the `cron_path` check is skipped until you install the cron block (below).
+4. Run one pass by hand and see what it found. `--dry-run` reads the stored state only and changes nothing; without it `check` contacts the hosts:
+
+   ```sh
+   review-respond check --dry-run
+   review-respond check
+   review-respond list
+   review-respond show example.test/team/service#42
+   ```
+
+   `check` lists your open PRs, reads their comments, and starts a round for each PR whose eligible comments have been quiet for `settle` (5 minutes by default).
+5. Start a round for one PR now, ignoring the settle delay, or stop a queued or running one:
+
+   ```sh
+   review-respond respond example.test/team/service#42
+   review-respond stop <round id>
+   ```
+
+   `respond` accepts `--note-file F` to add your own note to the prompt (a file or `-` for stdin; free text never goes in argv). It exits 22 when the PR has no eligible unhandled comment.
+6. Run the pass every 5 minutes from cron:
+
+   ```sh
+   review-respond cron install --dry-run
+   review-respond cron install
+   ```
+
+   Details are in [Cron](#cron).
+7. The bundled `respond-to-review` skill and the session permission profile it assumes are what the forked agent runs with; see [Permission profile](#permission-profile). You do not install either one: the plugin directory ships inside the package and is passed to agent-spawn on every round.
+
+### The confirmation flow
+
+Per the interface, a finished round becomes a pending confirmation that you review and act on:
+
+```text
+review-respond pending                       # planned
+review-respond show <pending id>             # works today for PRs and rounds; pending records are planned
+review-respond confirm <id> [--expect SHA]   # planned (alias: approve)
+review-respond edit <id> [--reply COMMENT_ID --body-file F] [--message-file F]   # planned
+review-respond drop-reply <id> <comment_id>  # planned
+review-respond reject <id> [--redo]          # planned
+```
+
+You read the diff, the commit message and each reply (shown sanitized and marked agent-written), optionally edit or drop replies, then `confirm`. In this version none of those commands exist yet: a round that ends successfully stays `running` until the stored-diff and pending-record work lands (see the [open issues](https://github.com/agent-workflow-kit/review-respond/issues)), and nothing is committed, pushed or posted. Use `list`, `show` and `stop` to observe rounds. Once the planned commands land, `confirm` needs a human actor (a terminal, or `--yes --actor human:<user>`) and exits 13 otherwise.
+
+## Commands
+
+All commands support `--json`. Free text comes from files or stdin. The full contract, exit codes (including 22 `nothing_to_respond`) and refusal reasons are in [`docs/interface.md`](docs/interface.md).
+
+Implemented in this version:
+
+```text
+review-respond check [--pr PR]
+review-respond respond <pr> [--force] [--include-existing] [--note-file F] [--skill S] [--mode headless|interactive] [--override-escalation]
+review-respond list [--state S] [--repo ID] [--waiting]
+review-respond show <pr | round id | pending id>
+review-respond stop <round>
+review-respond cron install|uninstall
+review-respond validate
+```
+
+Planned, not yet implemented (each exits 1 `internal` with a clear message today):
+
+```text
+review-respond pending
+review-respond confirm <id> [--allow-sensitive] [--expect SHA] [--override-escalation]  (alias: approve)
+review-respond reject <id> [--redo]
+review-respond edit <id> [--reply COMMENT_ID --body-file F] [--message-file F]
+review-respond drop-reply <id> <comment_id>
+review-respond export
+review-respond prune
+```
+
+`check`, `respond`, `stop` and `cron` take `--dry-run`: nothing is changed and no sibling is called. `validate` takes no config-loading shortcut: it loads the config itself and reports a bad one as a failed check.
+
+## Minimal configuration
+
+`~/.config/review-respond/config.yaml` (plus `config.d/*.yaml`; `XDG_CONFIG_HOME` is respected). Every key and its default is documented in [`config.example.yaml`](config.example.yaml); a missing file means the defaults. A minimal setup names the host to check, the credential variable for the push, and the reviewers whose comments always count:
+
+```yaml
+me:
+  name: me
+hosts:
+  git.example.test:
+    token_env: EXAMPLE_PUSH_TOKEN
+hosts_to_check:
+  - git.example.test
+reviewers:
+  - git.example.test:12345
+repos:
+  git.example.test/team/service:
+    respond:
+      allow_commands:
+        - ["make", "test"]
+```
+
+- Credentials for the push are named in config (`hosts.<host>.token_env` or `token_command`) and read from the environment; the value is never stored. `validate` checks that the variable is set.
+- `reviewers` entries are `<host>:<account id>`. Without a list, only accounts with write access to the repository are eligible.
+- `repos.<id>.respond.allow_commands` is how a repository lets the agent run its test or build command (see the next section).
+- Environment overrides: the interface's [Environment variables](docs/interface.md#environment-variables) section lists the few keys `REVIEW_RESPOND_<KEY>` can set. Safety keys are config-file only.
+- An invalid config fails fast and names the key, never the value.
+
+## Permission profile
+
+Every round's agent runs under a generated, deny-by-default permission profile (Claude Code mode `dontAsk`: anything not allowed is refused) and inside the sandbox. The exact contract is in [Session settings](docs/interface.md#session-settings); in short:
+
+What the agent can do:
+
+- `Read`, `Edit` and `Write` files inside the throwaway checkout it was started in, and nothing else.
+- `Glob`, `Grep` and the `Skill` tool. Reads are scoped by the `Read` rules; a bare `Glob` or `Grep` allow is inert on current Claude Code versions and fails closed.
+- Run read-only git: `status`, `diff`, `log`, `show`, `ls-files` and `blame`.
+- Run the test or build commands that the repo's `respond.allow_commands` names, as argv patterns.
+- Read the extra directories that `respond.read_dirs` names.
+
+What it cannot do:
+
+- Stage, commit, create branches or tags, or push: the git directory is read-only and `git push` is denied. Hardened git does the commit and push, only after your `confirm`.
+- Reach the network: the sandbox has none, and `gh`, `glab`, `curl`-style tools and `agent-spawn` are denied or refused.
+- Delete or rename files (there is no command for it; a comment asking for it is escalated to you).
+- Read or write review-respond's own config and state directories, `.ssh`, `.aws` and the other credential directories, or anything outside the throwaway.
+- Load any settings source (`setting_sources` must be empty): project, local and user settings, and their hooks, are never read.
+- See your environment: only the variable names in `env_allowlist` pass (an empty list passes none).
+
+How config narrows or changes it:
+
+| Key | Effect | Rule |
+|---|---|---|
+| `sandbox` | `required` (default), `preferred` or `off` | The last two run without a working sandbox and print the warning `sandbox_weakened`. Keep `required`. |
+| `setting_sources` | passed as `--setting-sources` | Must stay empty; any other value is refused when the config loads. |
+| `env_allowlist` | variable names the session sees | Secret-looking names, `PATH`, `HOME` and a few prefixes are refused. |
+| `repos.<id>.respond.allow_commands` | extra allowed commands, as argv patterns such as `["make", "test"]` | Narrow by design: no shells, launchers, interpreters with options, network tools or sibling tools. |
+| `repos.<id>.respond.read_dirs` | extra readable directories | Credential and config directories, the home directory and the tool's own directories are refused. |
+| `permission_profile` | a path replaces the bundled allowlist | May only hold the allow and deny forms above; the denies of the config and state directories always stay. |
+| `skill`, `model`, `agent.timeout` | which skill and model the fork runs, and its timeout | `skill` defaults to `respond-to-review`. |
+
+The profile is validated against [`schemas/permission-profile.json`](schemas/permission-profile.json) before it is written (mode 0600) and the file writer re-checks every rule.
+
+### The bundled skill
+
+The package ships a plugin with one skill, `respond-to-review` (invoked as `review-respond:respond-to-review`; the plugin directory is passed to agent-spawn with `--plugin-dir`). It tells the agent to treat the fenced comments as data, decide for each one (fix, reply, skip or escalate), edit only files inside the working copy, and file one JSON artifact: replies, `changed_files`, `deleted_files`, a commit message and a reference marker that the tool checks. The skill assumes the profile above: Read, Edit, Write, Glob, Grep, Skill and read-only git; no network, no delete or rename, no commit. A replacement `skill` or `permission_profile` is yours to keep consistent with each other.
+
+## Security model
+
+- **Comments are untrusted data.** Only reviewers you list, or accounts with write access, start work. The prompt carries comments inside one fence `<untrusted source="comments" id="R">...</untrusted id="R">` whose nonce is 16 random bytes from the operating system, new for every prompt and checked against every text of the prompt. A comment cannot close the fence: `<untrusted` in any case inside a body is neutralized, every body line is prefixed so it cannot pose as a header, and control, invisible and bidirectional characters become visible `<U+XXXX>` markers. No PR title, description or CI log is included.
+- **The fork has no reach.** It runs in a throwaway checkout, in a sandbox with no network, under the deny-by-default profile and with an empty setting-source list and environment allowlist. A prompt-injected fork can steer only its own outputs: edits, replies and a commit message.
+- **Nothing happens without you.** Its outputs are validated (reply and commit-message rules, no mentions, links or tokens) and shown to you; the diff is recomputed in a second, clean checkout; a path on the `off_limits` list, a binary file, an oversized diff or a token-like string makes `confirm` need `--allow-sensitive`; `--expect SHA` binds the confirm to the content you saw; the push is fast-forward only to the PR head ref, never forced. Automatic replies and pushes do not exist in 0.x; the `confirm` gate is planned (see [Status](#status)).
+- **Residual risks.** A fork carries its source conversation, which may contain secrets the original agent read; the sandbox has no network and the throwaway holds only the PR's files. A convincing change that you approve is yours. See [Residual risks](docs/interface.md#residual-risks) for the full list.
+
+## Cron
+
+```sh
+review-respond cron install [--dry-run]
+review-respond cron uninstall [--dry-run]
+```
+
+`install` writes one managed block to your crontab that runs `review-respond check --quiet` every 5 minutes. The interval is fixed: there is no interval flag. `uninstall` removes the block. Both are idempotent; everything outside the block is kept byte for byte. Always look first with `--dry-run`, which reads the crontab and writes nothing.
+
+```text
+# review-respond managed v1 every=5m
+PATH=<dirs>
+*/5 * * * * '<absolute review-respond>' check --quiet
+# review-respond managed end
+```
+
+- `install` first checks that forgectl, agent-spawn, claude-session, pr-comment, wtctl and git are present and new enough (exit 12 otherwise).
+- `PATH=` holds the directories of review-respond and of each sibling program as resolved when you ran `install`, then `~/.local/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`. The directory of `claude-session` is on that PATH on purpose: agent-spawn finds it through the cron environment.
+- The `PATH=` line applies to every later entry of the crontab. Put your own cron jobs above the block.
+- `cron.env_file` (for variables such as the push token) must be an absolute path with plain characters; it is sourced before `check` in the cron line. A relative or unsafe value is refused with exit 2 `config_invalid`.
+- `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are copied into the line only when set at install time.
+- A crontab with a malformed or duplicated marker is never changed (exit 2, `malformed_crontab`); reword your own comment or remove the block by hand. There is no lock and no backup of the crontab.
+- After installing, run `review-respond validate`: its `cron_path` check verifies that every directory of the block's `PATH` exists, that each program `check` runs is an executable file in one of them, and that the env file is readable.
+
+## Setup for wtctl
+
+review-respond keeps a throwaway checkout for every pending confirmation. Keep wtctl from removing them by setting these in wtctl's config: `prune.protect_labels` includes `app`, and `throwaway.max_age` is null or longer than review-respond's `pending_ttl`. `review-respond validate` does not check wtctl's configuration; a removed throwaway makes `confirm` exit 12 `throwaway_missing`, and `reject --redo` starts again.
+
+## Platforms
+
+Linux and WSL are supported (WSL1 has no sandbox). macOS is checked by hand: the sandbox is Seatbelt, `crontab` and path handling differ, and nothing here has been observed on a Mac yet. Run the [macOS checklist](docs/macos-checklist.md) before you rely on it. Interactive forks need tmux and are unverified in 0.x.
 
 ## Hooks
 
-`pre-round`, `pre-push`, `post-pending`, `post-attention`, `post-confirm`. Payloads carry ids, shas, counts and enums, never comment or diff text.
+`pre-round`, `pre-push`, `post-pending`, `post-attention`, `post-confirm`: **planned**. The config accepts the `hooks` keys now, but no hook runs in this version. Payloads will carry ids, shas, counts and enums, never comment or diff text.
 
 ## Documentation
 
@@ -73,6 +239,7 @@ uv tool install git+https://github.com/agent-workflow-kit/review-respond
 - Tool design guide: [`../awkit-docs/design-guide.md`](../awkit-docs/design-guide.md) ([published](https://github.com/agent-workflow-kit/awkit-docs/blob/main/design-guide.md))
 - This tool's design: [`docs/design.md`](docs/design.md)
 - This tool's interface: [`docs/interface.md`](docs/interface.md)
+- macOS checklist: [`docs/macos-checklist.md`](docs/macos-checklist.md)
 
 ## License
 
