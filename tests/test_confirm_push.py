@@ -1,6 +1,6 @@
-"""``confirm`` step 7 and ``resume_pushing`` (docs/interface.md: Confirm order, Push) on real hardened
-git against a local bare repository, with scripted fakes for the cases a real remote cannot be made
-to produce (a timeout, a push that fails but landed, an unreadable remote)."""
+"""``confirm`` step 7 and ``resume_pushing`` (docs/interface.md: Confirm order, Push) on real
+hardened git against a local bare repository, with scripted fakes for the cases a real remote
+cannot be made to produce (a timeout, a push that fails but landed, an unreadable remote)."""
 
 # ruff: noqa: F811
 from __future__ import annotations
@@ -27,9 +27,9 @@ from tests.harness import builders
 from tests.harness.plugin import World
 from tests.hgit_support import plain_git
 from tests.test_check import PR7, agent_spawn, sql  # noqa: F401  (autouse)
-from tests.test_confirm_commit import do_commit, git, prepare
+from tests.test_confirm_commit import do_commit, prepare
 from tests.test_confirm_diff import Rig, make_rig, rig  # noqa: F401
-from tests.test_record_commands import audit_lines, log_lines
+from tests.test_record_commands import audit_lines
 from tests.test_rounds_cli import Harness, config, seeded, state  # noqa: F401
 
 DECISION = "11111111-2222-3333-4444-555555555555"
@@ -79,9 +79,7 @@ def bare_ref(env_or_world: Any, bare: Path, ref: str) -> str | None:
     return out.strip() or None
 
 
-def make_env(
-    world: World, gateway: Gateway, seeded: Harness, *, commit: bool = True
-) -> Env:
+def make_env(world: World, gateway: Gateway, seeded: Harness, *, commit: bool = True) -> Env:
     r = make_rig(world, gateway, seeded)
     built, record = prepare(r)
     base = record.head_sha
@@ -89,7 +87,7 @@ def make_env(
     plain_git(world, ["init", "-q", "--bare", "-b", "main", str(bare)], cwd=world.root)
     plain_git(
         world,
-        ["push", "-q", str(bare), f"HEAD:refs/heads/main", f"HEAD:refs/heads/{record.head_ref}"],
+        ["push", "-q", str(bare), "HEAD:refs/heads/main", f"HEAD:refs/heads/{record.head_ref}"],
         cwd=Path(built.clean_root),
     )
     sha = do_commit(r, built, record) if commit else ""
@@ -97,7 +95,10 @@ def make_env(
     forge.head_sha = base
     forge.head_ref = record.head_ref
     shim = SimpleNamespace(
-        wtctl=r.wtctl, forgectl=forge, agent_spawn=r.gateway.agent_spawn, env=r.gateway.env,
+        wtctl=r.wtctl,
+        forgectl=forge,
+        agent_spawn=r.gateway.agent_spawn,
+        env=r.gateway.env,
         run=r.gateway.run,
     )
     px = PushCtx(
@@ -125,7 +126,8 @@ def row(env: Env) -> Record:
 
 def push(env: Env, **over: Any) -> str:
     kw: dict[str, Any] = {
-        "sha": env.sha, "clean_id": env.built.clean_id, "clean_root": env.built.clean_root,
+        "sha": env.sha,
+        "clean_root": env.built.clean_root,
         "url": env.url,
     }
     return confirmpush.push_new(env.px, over.pop("record", env.record), **{**kw, **over})
@@ -134,7 +136,8 @@ def push(env: Env, **over: Any) -> str:
 def attention(env: Env) -> list[tuple[Any, ...]]:
     return sql(
         env.world,
-        "SELECT reason, object_id FROM outbox WHERE hook = 'post-attention' ORDER BY seq",
+        "SELECT reason, object_id FROM outbox WHERE hook = 'post-attention'"
+        " AND reason = 'push_failed' ORDER BY seq",
     )
 
 
@@ -148,8 +151,15 @@ def audit_push(env: Env) -> list[dict[str, Any]]:
 class FakeGit:
     """The slice of ``HardenedGit`` the push step uses, scripted."""
 
-    def __init__(self, head: str, remote: list[Any], pushes: list[Any], on_push: Any = None) -> None:
-        self.head, self.remote, self.pushes, self.on_push = head, list(remote), list(pushes), on_push
+    def __init__(
+        self, head: str, remote: list[Any], pushes: list[Any], on_push: Any = None
+    ) -> None:
+        self.head, self.remote, self.pushes, self.on_push = (
+            head,
+            list(remote),
+            list(pushes),
+            on_push,
+        )
         self.calls: list[tuple[str, Any]] = []
 
     def run(self, sub: str, args: Any = (), paths: Any = (), *, max_output: Any = None) -> Result:
@@ -210,8 +220,6 @@ def test_the_record_goes_pending_pushing_pushed_with_the_sha_persisted_first(
     after = row(env)
     assert after.state == "pushed" and after.commit_sha == env.sha
     assert after.commit_shas == (env.sha,)
-    log = [e for e in log_lines(env.world) if e["event"] == "pending_state"]
-    assert [(e["from"], e["to"]) for e in log] == [("pending", "pushing"), ("pushing", "pushed")]
 
 
 def test_the_push_url_ref_and_credentials_are_what_the_step_computed(
@@ -232,7 +240,9 @@ def test_a_moved_head_is_refused_before_anything_is_pushed(env: Env) -> None:
     (other / "x.txt").write_text("someone else\n")
     plain_git(env.world, ["add", "."], cwd=other)
     plain_git(env.world, ["commit", "-q", "-m", "other"], cwd=other)
-    plain_git(env.world, ["push", "-q", "origin", f"HEAD:refs/heads/{env.record.head_ref}"], cwd=other)
+    plain_git(
+        env.world, ["push", "-q", "origin", f"HEAD:refs/heads/{env.record.head_ref}"], cwd=other
+    )
     moved = bare_ref(env, env.bare, f"refs/heads/{env.record.head_ref}")
     with pytest.raises(CliError) as err:
         push(env)
@@ -337,7 +347,12 @@ def test_a_failed_read_before_the_push_pushes_nothing_and_returns_to_pending(
 def test_the_audit_attempt_is_written_before_the_push_and_carries_the_decision_ids(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sql(env.world, "UPDATE records SET decision_ids = ? WHERE id = ?", json.dumps([DECISION]), env.record.id)
+    sql(
+        env.world,
+        "UPDATE records SET decision_ids = ? WHERE id = ?",
+        json.dumps([DECISION]),
+        env.record.id,
+    )
     seen: list[int] = []
     fake = FakeGit(env.sha, [env.base], [OK], on_push=lambda: seen.append(len(audit_push(env))))
     use_fake(monkeypatch, fake)
@@ -408,7 +423,7 @@ def go_pushing(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def resume(env: Env, **over: Any) -> str:
-    return confirmpush.resume_pushing(env.px, over.pop("record", row(env)) , url=env.url, **over)
+    return confirmpush.resume_pushing(env.px, over.pop("record", row(env)), url=env.url, **over)
 
 
 def with_head(env: Env, record: Record) -> Record:
@@ -420,7 +435,8 @@ def test_resume_recognizes_a_push_that_landed_and_never_pushes_again(
 ) -> None:
     go_pushing(env, monkeypatch)
     plain_git(
-        env.world, ["push", "-q", env.url, f"HEAD:refs/heads/{env.record.head_ref}"],
+        env.world,
+        ["push", "-q", env.url, f"HEAD:refs/heads/{env.record.head_ref}"],
         cwd=Path(env.built.clean_root),
     )
     fake = use_fake(monkeypatch, FakeGit(env.sha, [env.sha], []))

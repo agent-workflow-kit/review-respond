@@ -395,7 +395,7 @@ def test_a_record_that_is_not_pending_refuses_per_the_table(
     assert rec(seeded, rid).state == state_
 
 
-@pytest.mark.parametrize("state_", ["pushing", "pushed"])
+@pytest.mark.parametrize("state_", ["pushed"])
 def test_a_record_past_pending_stops_at_the_later_issues_seam(
     world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness, state_: str
 ) -> None:
@@ -681,9 +681,11 @@ def test_a_failed_comments_read_on_a_late_push_loses_nothing_and_changes_nothing
     assert sql(world, "SELECT * FROM records") == before  # still pending: the next run lands it
 
 
-def test_compare_unavailable_is_lower_failed_and_the_record_is_unchanged(
+def test_compare_unavailable_is_remote_moved_and_the_record_stays_pending(
     world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
 ) -> None:
+    """The forge cannot find our commit (a force push dropped it, or it never arrived): it is not
+    in the head, so the head moved (docs/design.md: the ``unavailable`` decision)."""
     rid = arm(world, seeded)
     sql(world, "UPDATE records SET commit_shas = ? WHERE id = ?", f'["{S1}"]', rid)
     script_pr(world, head_sha=S2)
@@ -692,10 +694,9 @@ def test_compare_unavailable_is_lower_failed_and_the_record_is_unchanged(
         "forgectl", "compare",
         json={"pr": PR7, "from_sha": S1, "to_sha": S2, "status": "unavailable", "diff": None},
     )  # fmt: skip
-    before = sql(world, "SELECT * FROM records")
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
-    assert code == 12 and doc["error"]["code"] == "lower_failed"
-    assert sql(world, "SELECT * FROM records") == before
+    assert code == 20 and doc["error"]["reason"] == "remote_moved"
+    assert rec(seeded, rid).state == "pending" and rec(seeded, rid).moved_head == S2
 
 
 def test_a_show_answer_for_another_pr_is_lower_failed_and_the_record_is_unchanged(

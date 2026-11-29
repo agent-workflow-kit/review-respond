@@ -12,10 +12,9 @@ and removes it afterwards (a probe directory a crash left behind is swept at the
 probe once it is an hour old). The network allowlist of the module still reads that skeleton's
 config.
 
-Seams: TODO(#34): per-host credentials (``hosts.<host>.token_env`` and ``token_command``) as the
-one URL-scoped header of the module; until then an ``https`` remote is read without credentials
-and an ``ssh`` one with ``SSH_AUTH_SOCK``. ``landed`` is the Push section's function; #34 reuses
-it.
+Credentials (``pushcreds.Auth``: the host's token as the one URL-scoped header of the module, or
+``SSH_AUTH_SOCK`` for ssh) come from the caller; ``landed`` is the Push section's function and
+``confirmpush`` uses it too.
 """
 
 from __future__ import annotations
@@ -35,6 +34,7 @@ from .errors import CliError
 from .gateway import Gateway, GatewayError, Result
 from .hgit import HardenedGit, HardenedGitError
 from .pending import Record
+from .pushcreds import Auth
 
 PROBE_PREFIX: Final = "probe-"
 STALE_PROBE_SECONDS: Final = 3600.0
@@ -107,23 +107,18 @@ def fetch_url(gateway: Gateway, repo: str) -> str:
     return url
 
 
-def _ssh_auth_sock(url: str) -> str | None:
-    try:
-        scheme = hgit.url_scheme(url)
-    except HardenedGitError:
-        return None
-    return os.environ.get("SSH_AUTH_SOCK") or None if scheme == "ssh" else None
-
-
 def _push_failed(why: str) -> CliError:
     return CliError("push_failed", f"cannot read the remote: {why}")
 
 
-def default_branch(gateway: Gateway, state_dir: str | os.PathLike[str], url: str) -> str | None:
+def default_branch(
+    gateway: Gateway, state_dir: str | os.PathLike[str], url: str, auth: Auth | None = None
+) -> str | None:
     """The default branch the host advertises: ``ls-remote --symref <url> HEAD``, the line
     ``ref: refs/heads/<name>`` then a tab and ``HEAD``. None when there is no such line (or an
-    unacceptable name). A refused URL or config, a failed or timed-out ``ls-remote`` is exit 12
-    ``push_failed`` (nothing changes). The remote's text is read as data only."""
+    unacceptable name); ``auth`` is the host's credentials (none: an anonymous read). A refused URL
+    or config, a failed or timed-out ``ls-remote`` is exit 12 ``push_failed`` (nothing changes).
+    The remote's text is read as data only."""
     try:
         with probe_checkout(state_dir) as root:
             git = HardenedGit(gateway, checkout=root, home=os.fspath(state_dir))
@@ -132,16 +127,21 @@ def default_branch(gateway: Gateway, state_dir: str | os.PathLike[str], url: str
                 url,
                 patterns=("HEAD",),
                 symref=True,
-                ssh_auth_sock=_ssh_auth_sock(url),  # TODO(#34): per-host https credentials
+                auth_header=auth.header if auth else None,
+                ssh_auth_sock=auth.ssh_auth_sock if auth else None,
             )
     except HardenedGitError as exc:
-        raise _push_failed(str(exc)[:200]) from None
+        raise _push_failed(_scrub(auth, str(exc)[:200])) from None
     except (GatewayError, OSError) as exc:
         raise _push_failed(type(exc).__name__) from None
     if not result.ok:
         why = "timed out" if result.timed_out else f"exit {result.returncode}"
         raise _push_failed(why)
     return hgit.default_branch(result.stdout)
+
+
+def _scrub(auth: Auth | None, text: str) -> str:
+    return auth.scrub(text) if auth else text
 
 
 def default_branch_refusal(default: str | None, *refs: str) -> CliError | None:
@@ -160,8 +160,11 @@ def default_branch_refusal(default: str | None, *refs: str) -> CliError | None:
 def landed(gateway: Gateway, record: Record, head: str) -> str | None:
     """Push's ``landed(record, remote)``: the commit sha of the record that ``head`` contains, or
     None. ``head`` is one of ``commit_shas``, or ``forgectl compare`` says it is ahead of (or
-    identical to) one of them. A compare that cannot decide (``unavailable``, a failed call) is
-    ``lower_failed``: nothing is concluded from it."""
+    identical to) one of them. A compare of ``unavailable`` (forgectl: the forge cannot find the
+    commit, as after a force push that dropped ours, or a commit that never reached it) says that
+    ours is not in ``head``: it is skipped, and the answer is None (the caller reports
+    ``remote_moved``; nothing is pushed on a ``head`` other than the record's own, so this cannot
+    cause a second push). A failed call is ``lower_failed``: nothing is concluded from it."""
     if head in record.commit_shas:
         return head
     for sha in reversed(record.commit_shas):
@@ -182,10 +185,6 @@ def landed(gateway: Gateway, record: Record, head: str) -> str | None:
             )
         if status in LANDED_STATUSES:
             return sha
-        if status == "unavailable":
-            raise CliError(
-                "lower_failed", "forgectl compare cannot tell", lower={"code": "unavailable"}
-            )
     return None
 
 

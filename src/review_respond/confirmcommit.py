@@ -19,7 +19,7 @@ nobody reviewed would be the worst outcome of this tool:
    type change or any mode change is refused. File modes are never copied from the round.
 
 After the commit the new commit is checked the same way: one parent equal to ``head_sha`` and a
-patch against it that equals the stored diff. Nothing is pushed here (#34).
+patch against it that equals the stored diff. Nothing is pushed here (``confirmpush``).
 """
 
 from __future__ import annotations
@@ -95,7 +95,7 @@ def _out(git: HardenedGit, sub: str, args: list[str], cap: int) -> bytes:
     return result.stdout.encode("utf-8", "surrogateescape")
 
 
-def _oid(git: HardenedGit, revision: str) -> str:
+def rev_oid(git: HardenedGit, revision: str) -> str:
     found = _out(git, "rev-parse", ["--verify", revision], 4096).decode("ascii", "replace").strip()
     if _OID.fullmatch(found) is None:
         raise _failed(f"git rev-parse {revision} gave no object id")
@@ -135,7 +135,7 @@ def commit_clean(
         )
     except HardenedGitError as exc:
         raise _failed(f"the clean checkout cannot be used: {exc}") from None
-    if _oid(git, "HEAD") != record.head_sha:
+    if rev_oid(git, "HEAD") != record.head_sha:
         raise _failed("the clean checkout is not at the recorded head")
     listing = b"".join(p.encode("utf-8") + b"\0" for p in built.stored.touched)
     pathspec = _stored(state, record.id, listing)
@@ -147,8 +147,8 @@ def commit_clean(
         raise _failed(bad)
     message_file = _stored(state, record.id, message.encode("utf-8"))
     _out(git, "commit", ["--quiet", "-F", message_file], 1024 * 1024)
-    sha = _oid(git, "HEAD")
-    if _oid(git, "HEAD^1") != record.head_sha:
+    sha = rev_oid(git, "HEAD")
+    if rev_oid(git, "HEAD^1") != record.head_sha:
         raise _failed("the new commit is not a child of the recorded head")
     if digest(_out(git, "diff", ["HEAD^1", "HEAD"], MAX_PATCH_BYTES)) != record.diff_sha256:
         raise _failed("the new commit does not carry the stored diff")

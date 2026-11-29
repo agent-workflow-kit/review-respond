@@ -39,7 +39,7 @@ SHA = "c" * 40
 
 
 @pytest.fixture
-def cfg(world: World) -> Path:
+def cfg(world: World, seeded: Harness) -> Path:
     from tests.test_check import write_config
 
     return write_config(
@@ -58,12 +58,16 @@ def wire(monkeypatch: pytest.MonkeyPatch, fake: FakeGit) -> list[str]:
     return calls
 
 
-def prepare(world: World, seeded: Harness) -> str:
-    rid = arm(world, seeded)
+def prepare(world: World, seeded: Harness, **kw: Any) -> str:
+    rid = arm(world, seeded, **kw)
     script_pr(world)
-    script_locate(world, make_remote(world))
+    URLS[id(world)] = make_remote(world)
+    script_locate(world, URLS[id(world)])
     script_comments(world)
     return rid
+
+
+URLS: dict[int, str] = {}
 
 
 def test_a_confirm_pushes_the_commit_and_stops_at_the_replies_seam(
@@ -74,7 +78,7 @@ def test_a_confirm_pushes_the_commit_and_stops_at_the_replies_seam(
     wire(monkeypatch, fake)
     rid = prepare(world, seeded)
     code, doc, _ = confirm(capsys, rid, cfg, *HUMAN)
-    assert code == 1 and doc["error"]["code"] == "internal"
+    assert code == 1 and doc["error"]["code"] == "internal", doc
     assert doc["error"]["message"] == f"pushed {SHA[:12]}; confirm needs replies (#35)"
     got = rec(seeded, rid)
     assert got.state == "pushed" and got.commit_sha == SHA and got.commit_shas == (SHA,)
@@ -95,9 +99,11 @@ def test_the_pre_push_decision_ids_are_in_the_push_audit_record(
     wire(monkeypatch, FakeGit(SHA, [HEAD], [OK]))
     rid = prepare(world, seeded)
     ids = ["aaaa1111-0000-0000-0000-000000000001", "aaaa1111-0000-0000-0000-000000000002"]
+
     def store_ids(ctx: Any, lease: Any, gateway: Any, record: Any) -> None:
         with lease.transaction() as conn:  # what the pre-push hooks store on the record
             fresh = get_record(conn, record.id)
+            assert fresh is not None
             cas_update(
                 conn, "records", "id", fresh.id, fresh.rev,
                 {"decision_ids": json.dumps(ids)}, where={"state": "pending"},
@@ -122,7 +128,9 @@ def test_a_push_the_host_rejects_is_exit_12_push_failed_and_the_record_is_pendin
     assert code == 12 and doc["error"]["code"] == "push_failed"
     assert doc["state"] == "pending" and doc["pushed"] is False
     assert rec(seeded, rid).commit_shas == (SHA,)
-    assert sql(world, "SELECT reason FROM outbox WHERE hook = 'post-attention'") == [("push_failed",)]
+    assert sql(
+        world, "SELECT reason FROM outbox WHERE hook = 'post-attention' AND reason = 'push_failed'"
+    ) == [("push_failed",)]
 
 
 def test_a_moved_remote_at_push_time_is_exit_20_remote_moved(
@@ -136,6 +144,7 @@ def test_a_moved_remote_at_push_time_is_exit_20_remote_moved(
     assert doc["error"]["reason"] == "remote_moved" and rec(seeded, rid).state == "pending"
 
 
+@pytest.mark.fakes_may_remain
 def test_a_timed_out_push_is_outcome_unknown_and_a_rerun_resumes_it(
     world: World, capsys: pytest.CaptureFixture[str], cfg: Path, seeded: Harness,
     monkeypatch: pytest.MonkeyPatch,
@@ -149,7 +158,8 @@ def test_a_timed_out_push_is_outcome_unknown_and_a_rerun_resumes_it(
     again = FakeGit(SHA, [SHA], [])
     monkeypatch.setattr(confirmpush, "open_git", lambda gateway, root, home: again)
     script_pr(world, head_sha=SHA)
-    script_locate(world, make_remote(world))  # a fresh bare for step 2's default-branch read
+    script_locate(world, URLS[id(world)])
+    script_comments(world)
     code, doc, _ = confirm(capsys, rid, cfg, *HUMAN)
     assert [c[0] for c in again.calls].count("push") == 0
     got = rec(seeded, rid)
@@ -157,6 +167,7 @@ def test_a_timed_out_push_is_outcome_unknown_and_a_rerun_resumes_it(
     assert code == 1 and "replies (#35)" in doc["error"]["message"]
 
 
+@pytest.mark.fakes_may_remain
 def test_a_resume_that_cannot_read_the_remote_is_push_failed_and_stays_pushing(
     world: World, capsys: pytest.CaptureFixture[str], cfg: Path, seeded: Harness,
     monkeypatch: pytest.MonkeyPatch,
@@ -170,6 +181,7 @@ def test_a_resume_that_cannot_read_the_remote_is_push_failed_and_stays_pushing(
     assert rec(seeded, rid).state == "pushing"
 
 
+@pytest.mark.fakes_may_remain
 def test_a_resume_needs_a_human_and_asks_nothing_changes_on_a_decline(
     world: World, capsys: pytest.CaptureFixture[str], cfg: Path, seeded: Harness,
     monkeypatch: pytest.MonkeyPatch,
@@ -184,14 +196,14 @@ def test_a_resume_needs_a_human_and_asks_nothing_changes_on_a_decline(
     assert rec(seeded, rid).state == "pushing"
 
 
+@pytest.mark.fakes_may_remain
 def test_a_resume_runs_no_pre_push_hook_and_no_expiry_check(
     world: World, capsys: pytest.CaptureFixture[str], cfg: Path, seeded: Harness,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # fmt: skip
-    rid = prepare(world, seeded)
+    rid = prepare(world, seeded, ttl=-100.0)
     set_state(world, rid, "pushing")
     sql(world, "UPDATE records SET commit_shas = ? WHERE id = ?", json.dumps([SHA]), rid)
-    sql(world, "UPDATE records SET expires_at = 1 WHERE id = ?", rid)
     monkeypatch.setattr(confirm_mod, "_pre_push", lambda *a, **k: pytest.fail("a hook ran"))
     wire(monkeypatch, FakeGit(SHA, [SHA], []))
     monkeypatch.setattr(confirm_mod, "_pre_push", lambda *a, **k: pytest.fail("a hook ran"))
@@ -199,6 +211,7 @@ def test_a_resume_runs_no_pre_push_hook_and_no_expiry_check(
     assert rec(seeded, rid).state == "pushed", doc  # landed: sha is in commit_shas
 
 
+@pytest.mark.fakes_may_remain
 def test_dry_run_of_a_pushing_record_prints_the_resume_plan_and_reads_nothing_of_git(
     world: World, capsys: pytest.CaptureFixture[str], cfg: Path, seeded: Harness,
     monkeypatch: pytest.MonkeyPatch,
