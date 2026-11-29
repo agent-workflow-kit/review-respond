@@ -69,7 +69,7 @@ def pending_object(record: Record, text: RecordText) -> dict[str, Any]:
         {
             "comment_id": r.comment_id,
             "thread_id": r.thread_id,
-            "body": sanitize(body, newlines=True, max_chars=65536),
+            "body": sanitize(body, newlines=True),
             "dedupe_key": r.dedupe_key,
             "status": r.status,
             "status_reason": r.status_reason,
@@ -98,7 +98,7 @@ def pending_object(record: Record, text: RecordText) -> dict[str, Any]:
         "throwaway_id": record.throwaway_id,
         "changed_files": list(record.changed_files),
         "deleted_files": list(record.deleted_files),
-        "commit_message": sanitize(text.message, newlines=True, max_chars=MAX_FIELD_CHARS),
+        "commit_message": sanitize(text.message, newlines=True),
         "replies": replies,
         "diff_sha256": record.diff_sha256,
         "diff_stats": {

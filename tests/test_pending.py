@@ -341,8 +341,28 @@ def test_a_content_hash_that_does_not_match_its_parts_is_state_unsafe(env: Env) 
 
 def test_the_files_of_two_records_are_kept_apart(env: Env) -> None:
     a = record(env)
+    with env.store.transaction() as conn:  # a PR has one open record: end the first
+        conn.execute("UPDATE records SET state = 'rejected', ended_at = 1")
+        conn.execute(
+            "UPDATE comments SET state = 'unhandled', round = NULL, delivered_sha256 = NULL,"
+            " delivered_from = NULL, handled_sha256 = NULL"
+        )
+    b = record(
+        env,
+        art=artifact(commit_message="Another message", replies=(Reply(C1, "Other reply."),)),
+        stored=stored_diff(DIFF + b"+other\n"),
+    )
     assert env.store.source is not None
-    assert sorted(p.name for p in (env.store.source.path / "files" / a).iterdir())
+    files = env.store.source.path / "files"
+    digests = {}
+    for record_id in (a, b):
+        rec = get_record(env.store.conn, record_id)
+        assert rec is not None and rec.diff_file_sha256 is not None
+        digests[record_id] = {rec.diff_file_sha256, rec.message_sha256} | {
+            r.body_sha256 for r in rec.replies
+        }
+        assert {p.name for p in (files / record_id).iterdir()} == digests[record_id]
+    assert not digests[a] & digests[b]
 
 
 # ---- show and pending through the CLI --------------------------------------------------------
@@ -429,6 +449,24 @@ def test_show_prints_the_record_in_full_sanitized_with_the_counts(
     assert "café" in doc["diff"] and item["no_reply_comment_ids"] == []
     assert item["content_sha256"] == pending.get_record(seeded.store.conn, record_id).content_sha256  # type: ignore[union-attr]
     assert item["flags"] == [] and item["state"] == "pending" and item["edited"] is False
+
+
+def test_show_cuts_neither_the_message_nor_a_reply_where_markers_expand_the_text(
+    capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    hidden = "\u200b" * 600  # each becomes an 8-character marker: 4800 characters sanitized
+    long_hidden = "\u200b" * 9000  # 72000 characters sanitized, over the old 65536 cap
+    art = artifact(
+        replies=(Reply(C1, long_hidden + "\nREPLY-TAIL"),),
+        commit_message=f"Msg\n\n{hidden}\nSigned-off-by: TRAILER-TAIL",
+    )
+    record_id = seed_record(seeded, art=art)
+    _, doc, _ = run(capsys, "show", record_id, config=config)
+    item = doc["pending"]
+    assert item["commit_message"].endswith("TRAILER-TAIL")
+    assert item["replies"][0]["body"].endswith("REPLY-TAIL")
+    out = run_human(capsys, config, record_id)
+    assert "TRAILER-TAIL" in out and "REPLY-TAIL" in out
 
 
 def test_show_lists_the_comments_that_got_no_reply_and_the_flags(

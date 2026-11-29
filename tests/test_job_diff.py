@@ -15,6 +15,7 @@ import pytest
 from review_respond.cleanup import Cleanup
 from review_respond.gateway import Gateway
 from tests.harness.plugin import World
+from tests.test_finalizer import warnings
 from tests.test_job import (
     C1,
     CLEAN,
@@ -253,13 +254,70 @@ def test_a_record_that_cannot_be_written_leaves_no_files_and_the_round_not_pendi
     def boom(*args: Any, **kw: Any) -> None:
         raise sqlite3.IntegrityError("simulated")
 
-    from tests.test_job import STOP_DOC
-
     monkeypatch.setattr(job_mod, "insert_record", boom)
     prepare(scene, good_artifact())
-    scene.fakes.script("agent-spawn", "stop", json=STOP_DOC, schema=False)
-    assert scene.job() != 0
-    assert scene.round()["state"] != "pending"
+    assert scene.job() == 12  # a store failure ends the round diff_failed
+    row = scene.round()
+    assert (row["state"], row["failure_reason"]) == ("failed", "diff_failed")
     assert scene.sql("SELECT count(*) FROM records") == [(0,)]
     files = scene.state / "files"
     assert not [p for p in files.iterdir() if p.name.startswith("rp-")] if files.exists() else True
+
+
+def test_a_log_failure_after_the_commit_keeps_the_record_and_its_files(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from review_respond.audit import LogWriter
+    from review_respond.errors import CliError
+
+    real_emit = LogWriter.emit
+
+    def emit(self: Any, event: str, fields: Any, **kw: Any) -> bool:
+        if event == "round_state" and fields.get("to") == "pending":
+            raise CliError("state_unsafe", "simulated unsafe log")
+        return real_emit(self, event, fields, **kw)
+
+    monkeypatch.setattr(LogWriter, "emit", emit)
+    prepare(scene, good_artifact())
+    assert scene.job() != 0
+    assert scene.round()["state"] == "pending"
+    ((record_id, diff_file),) = scene.sql("SELECT id, diff_file_sha256 FROM records")
+    assert (scene.state / "files" / record_id / diff_file).is_file()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError(28, "No space left on device"), __import__("sqlite3").OperationalError("disk full")],
+)
+def test_a_store_failure_ends_the_round_diff_failed_and_leaves_no_files(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    from review_respond import job as job_mod
+
+    def boom(*args: Any, **kw: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(job_mod, "store_files", boom)
+    prepare(scene, good_artifact())
+    assert scene.job() == 12
+    row = scene.round()
+    assert (row["state"], row["failure_reason"]) == ("failed", "diff_failed")
+    assert scene.sql("SELECT count(*) FROM records") == [(0,)]
+    files = scene.state / "files"
+    assert not [p for p in files.iterdir() if p.name.startswith("rp-")] if files.exists() else True
+    assert "diff_failed" in warnings(scene.world)
+
+
+def test_a_state_unsafe_store_failure_propagates_and_does_not_end_the_round_diff_failed(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from review_respond import job as job_mod
+    from review_respond.errors import CliError
+
+    def boom(*args: Any, **kw: Any) -> None:
+        raise CliError("state_unsafe", "simulated")
+
+    monkeypatch.setattr(job_mod, "store_files", boom)
+    prepare(scene, good_artifact())
+    assert scene.job() != 0
+    assert scene.round()["failure_reason"] != "diff_failed"

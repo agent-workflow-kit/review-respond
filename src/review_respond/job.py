@@ -41,6 +41,7 @@ import argparse
 import dataclasses
 import os
 import signal
+import sqlite3
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -48,7 +49,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any, Final
 
-from . import deps, labels, lineage
+from . import deps, labels, lineage, pending
 from .artifact import Artifact, FrozenRef, check_path_state, validate_artifact
 from .audit import LogWriter
 from .cleanup import Cleanup
@@ -248,6 +249,14 @@ def _plain_env(environ: Mapping[str, str], tokens: set[str]) -> dict[str, str]:
 def _describe(exc: BaseException) -> str:
     """The exception's type and a sanitized, length-capped message, for the log."""
     return f"{type(exc).__name__}: {sanitize(str(exc), max_chars=200)}"[:256]
+
+
+def _is_store_failure(exc: BaseException) -> bool:
+    """A failure of writing the record that is the round's own (disk, database, a lower-level
+    error), not the loss of the lease, an unsafe state or a newer database."""
+    if isinstance(exc, CliError):
+        return exc.code not in ("state_unsafe", "lease_lost", "version_skew")
+    return isinstance(exc, OSError | sqlite3.Error)
 
 
 class Job:
@@ -518,7 +527,7 @@ class Job:
             pr_lease,
             self.cfg,
             log=self.log,
-            on_read=HandledSet(pr_lease).record_read,
+            on_read=HandledSet(pr_lease, record_open=pending.record_open).record_read,
         )
         before = self._failures()
         try:
@@ -978,12 +987,17 @@ class Job:
                 dataclasses.replace(end, artifact_failure=outcome.failure, detail=outcome.detail)
             )
         assert outcome.stored is not None
-        return self._record_pending(row, artifact, outcome.stored)
+        return self._record_pending(row, artifact, outcome.stored, end)
 
-    def _record_pending(self, row: RoundRow, artifact: Artifact, stored: StoredDiff) -> int:
+    def _record_pending(
+        self, row: RoundRow, artifact: Artifact, stored: StoredDiff, end: RunEnd
+    ) -> int:
         """Store the files, then one transaction: the pending record, the delivered comments
         ``handled``, the round ``pending``; then label the round throwaway ``pending=<id>``.
-        A failure removes the record's files (nothing names them) and propagates."""
+        A failure before the commit removes the record's files (nothing names them); a store
+        failure (``OSError``, ``sqlite3.Error``, a ``CliError`` other than ``state_unsafe``,
+        ``lease_lost`` and ``version_skew``) ends the round ``failed`` (``diff_failed``), any
+        other propagates. After the commit the files stay: the record names them."""
         ttl = parse_duration(self.cfg.pending_ttl, flag="pending_ttl").total_seconds()
         record_id = new_unused_record_id(self.store.conn)
         try:
@@ -1003,8 +1017,13 @@ class Job:
                     now=float(self.store.clock.now().timestamp()),
                 ),
             )
-        except BaseException:
-            self._drop_record_files(record_id)
+        except BaseException as exc:
+            committed = self._record_committed()
+            if committed is False:
+                self._drop_record_files(record_id)
+            if committed is False and _is_store_failure(exc):
+                self._warn("diff_failed", type(exc).__name__)
+                return self.finish(dataclasses.replace(end, artifact_failure="diff_failed"))
             raise
         self.agent_done = True
         if not moved.changed:
@@ -1014,6 +1033,17 @@ class Job:
         self._warn("pending_recorded")
         self._label_pending(row, record_id)
         return 0
+
+    def _record_committed(self) -> bool | None:
+        """Whether a record of this round exists (the transaction committed before the failure);
+        None when that cannot be read (the files are then kept: a record may name them)."""
+        try:
+            found = self.store.conn.execute(
+                "SELECT 1 FROM records WHERE round = ?", (self.rid,)
+            ).fetchone()
+        except sqlite3.Error:
+            return None
+        return found is not None
 
     def _drop_record_files(self, record_id: str) -> None:
         try:

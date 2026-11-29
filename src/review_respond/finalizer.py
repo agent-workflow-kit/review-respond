@@ -16,7 +16,7 @@ Ending a round removes the files that belong to it (the prompt, the generated pr
 of a detached job). Every transition goes through ``rounds.Rounds`` under the round's lease or the
 PR's lease; nothing here writes a round row.
 
-``show`` runs it for one round; TODO(#31): ``confirm`` runs it too (a round whose job is gone before
+``show`` runs it for one round; TODO(#32): ``confirm`` runs it too (a round whose job is gone before
 the record is confirmed).
 
 Seams: TODO(#37): the ``post-attention`` ``failed`` / ``job_lost`` / ``escalated`` events of the

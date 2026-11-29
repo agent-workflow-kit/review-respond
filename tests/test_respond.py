@@ -340,6 +340,26 @@ def test_a_pr_with_a_pending_confirmation_is_refused_pending_exists(
     assert len(rounds_of(world)) == 1
 
 
+def test_pending_exists_leaves_a_handled_comment_edited_on_the_host_handled(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path
+) -> None:
+    prepared(world, capsys, config)
+    sql(world, "INSERT INTO rounds (id, pr, number, state, trigger_kind, created_at, counted)"
+        " VALUES ('rd-aaaaaaaa', ?, 1, 'pending', 'check', 1, 1)", PR7)  # fmt: skip
+    sql(world, "INSERT INTO records (id, pr, round, repo, head_sha, head_ref, base_ref,"
+        " changed_files, deleted_files, message_sha256, content_sha256, diff_files,"
+        " diff_additions, diff_deletions, flags, no_reply_comment_ids, state, created_at,"
+        " expires_at) VALUES ('rp-aaaaaaaa', ?, 'rd-aaaaaaaa', 'h/org/repo', 'abc', 'f', 'main',"
+        " '[]', '[]', ?, ?, 0, 0, 0, '[]', '[]', 'pending', 1, 2)",
+        PR7, "0" * 64, "1" * 64)  # fmt: skip
+    sql(world, "UPDATE comments SET state = 'handled', round = 'rd-aaaaaaaa',"
+        " handled_sha256 = ?", "2" * 64)  # fmt: skip
+    script_reads(world, agent_status=None)
+    code, doc, _ = respond_cmd(capsys, config)
+    assert (code, doc["error"]["reason"]) == (20, "pending_exists")
+    assert sql(world, "SELECT state, edited FROM comments") == [("handled", 0)]
+
+
 @pytest.mark.parametrize("status", ["live", "launching", "tearing_down"])
 @pytest.mark.parametrize("force", [False, True])
 def test_a_live_agent_is_refused_and_never_overridden(
