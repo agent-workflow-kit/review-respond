@@ -79,6 +79,8 @@ def arm(
     throwaway: bool = True,
     agent: str | None = None,
     ttl: float = 86400.0,
+    stored: Any = None,
+    changed: tuple[str, ...] = ("src/app.py",),
 ) -> str:
     """A pending record of PR7 that is not expired, with the repo id the fakes know."""
     sql(world, "UPDATE comments SET eligible = 1, state = 'unhandled' WHERE comment_id = ?", C2)
@@ -91,11 +93,11 @@ def arm(
     art = Artifact(
         skill_marker="m",
         replies=(Reply(C1, "Reply one."), Reply(C2, "Reply two.")),
-        changed_files=("src/app.py",) if diff else (),
+        changed_files=changed if diff else (),
         deleted_files=(),
         commit_message="Rename x",
     )
-    stored = stored_diff(DIFF if diff else b"")
+    stored = stored or stored_diff(DIFF if diff else b"")
     record_id = new_record_id()
     assert h.store.source is not None
     files_ = store_files(h.store.source, record_id, stored, art)

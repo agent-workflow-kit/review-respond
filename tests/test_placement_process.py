@@ -424,8 +424,7 @@ def test_a_second_round_forks_the_first_fork_with_no_extra_flags(
     jobs.reap()
     assert (sc1.round()["state"], sc1.round()["agent_id"]) == ("pending", FORK)
     # what `confirm` does in its transaction: the record ends, the round is confirmed, the fork
-    # becomes the base (TODO(#32): the real confirm; the record is
-    # ended here by hand)
+    # becomes the base (the record is ended here by hand; confirm's push is #34)
     store = Store.open(open_state_dir(sc1.state), write=True, close_state=True)
     try:
         lease = store.try_acquire(pr_lease_key(pr_digest(PR7)), heartbeat=None)

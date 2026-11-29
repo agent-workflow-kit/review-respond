@@ -16,8 +16,8 @@ Ending a round removes the files that belong to it (the prompt, the generated pr
 of a detached job). Every transition goes through ``rounds.Rounds`` under the round's lease or the
 PR's lease; nothing here writes a round row.
 
-``show`` runs it for one round; TODO(#32): ``confirm`` runs it too (a round whose job is gone before
-the record is confirmed).
+``show`` runs it for one round. ``confirm`` has nothing to finalize: a record exists only for a
+round that is already ``pending``, so no ``running`` round is in its way (``confirm.py``).
 
 Seams: TODO(#37): the ``post-attention`` ``failed`` / ``job_lost`` / ``escalated`` events of the
 ending transitions (``extra=``); the cleanup of throwaways and forks of an ended round is

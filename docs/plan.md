@@ -61,7 +61,7 @@ This plan implements [`interface.md`](interface.md) and [`design.md`](design.md)
 **Goal**: `confirm` commits and pushes exactly what was reviewed, then posts replies.
 **Success Criteria**: the hardened-git module with the five documented corrections; the confirm order with its intent states and re-entry from every state; push guards (head repo, default branch, exact ref match); `remote_moved` detection; the commit message reduction; replies with per-comment dedupe keys and each skip rule; thread resolution when enabled.
 **Tests**: every vector of the recipe against real git (`live`); a kill between each pair of steps; two racing confirms; a head that moves; a deleted comment and a resolved thread; a push that lands after a timeout; the three rejection texts.
-**Status**: Not Started
+**Status**: In Progress (confirm steps 1 to 5 #32 done: preconditions, live reads, clean checkout and diff check; the commit, push and replies follow)
 
 ## Stage 5: Hooks, cron, validate, maintenance
 

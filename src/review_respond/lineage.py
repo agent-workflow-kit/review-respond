@@ -21,8 +21,9 @@ Seams owned by later issues:
 - ``cleanup.py`` (#26) marks a terminal round's fork (``mark_teardown_pending``, which refuses the
   base) and a closed PR's base fork (``mark_base_teardown_pending``, which also clears the PR's
   base pointer) ``teardown_pending``.
-- TODO(#32): ``confirm`` calls ``switch_base`` in the transaction that records ``pushed`` or
-  ``done``.
+- ``confirm`` calls ``switch_base`` in the transaction that records ``pushed`` (a late-landed
+  push found by step 2, ``confirm._record_landed``; TODO(#34): the push itself) or ``done``
+  (``recordcmd.finish_pushed``).
 - TODO(#37): ``post-attention`` ``teardown_refused`` fires when ``teardown_pass`` reports
   ``refused``.
 - TODO(#23), TODO(#24): the job forks ``Base.agent_id`` (or launches fresh for ``Base.kind ==

@@ -13,9 +13,10 @@ Seams owned by later issues:
   the new ``content_sha256``, ``redone_at``, the reply statuses) through ``recordstate.dispatch``.
 - ``recordend.py`` (#31): ``end_record`` (reject, expiry, closed PR) with the round's settle in
   one transaction, ``Cleanup.run_pr`` after it, and the ``remote_moved`` comparison.
-- TODO(#32), TODO(#33), TODO(#34), TODO(#35): ``confirm`` writes ``commit_shas``, ``commit_sha``,
-  ``clean_throwaway_id``, ``push_started_at``, ``moved_head`` and the reply statuses;
-  ``removed_line_count`` is the commit-message procedure's (always 0 here).
+- ``confirm`` (#32, ``confirm.py``) writes ``clean_throwaway_id`` (``confirmdiff.py``),
+  ``moved_head`` and, for a late-landed push, ``state`` and ``commit_sha``. TODO(#33),
+  TODO(#34), TODO(#35): ``commit_shas``, ``commit_sha`` of a push, ``push_started_at`` and the
+  reply statuses; ``removed_line_count`` is the commit-message procedure's (always 0 here).
 - TODO(#37): ``post-pending`` is queued by ``insert_record``'s transaction.
 """
 

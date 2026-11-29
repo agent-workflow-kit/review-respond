@@ -132,7 +132,7 @@ def test_job_is_hidden_from_top_level_help(capsys: pytest.CaptureFixture[str]) -
 # validate is implemented (tests/test_validate.py), check, list and show in tests/test_check.py,
 # the hidden _job in tests/test_job.py, respond and stop in tests/test_respond.py and test_stop.py,
 # cron in tests/test_cron.py, pending in tests/test_pending.py, reject, edit and drop-reply in
-# tests/test_record_commands.py
+# tests/test_record_commands.py, confirm (steps 1 to 5) in tests/test_confirm.py
 IMPLEMENTED = {
     "validate",
     "check",
@@ -146,6 +146,8 @@ IMPLEMENTED = {
     "reject",
     "edit",
     "drop-reply",
+    "confirm",
+    "approve",
 }
 
 
@@ -423,8 +425,8 @@ def test_human_flags_pass_with_human_actor(
         assert code == 10
         return
     code, _, err = run(capsys, *argv, "--actor", "human:alice")
-    assert code == 1  # reaches dispatch: the command itself is not implemented yet
-    assert "not implemented yet" in err
+    assert code == 10  # reaches `confirm`'s handler: nothing stored, so not_found
+    assert "no pending record" in err
 
 
 def test_human_only_lists_every_offending_flag(capsys: pytest.CaptureFixture[str]) -> None:
@@ -1162,7 +1164,7 @@ def test_dry_run_is_accepted_only_where_documented(
     # `reject` and `drop-reply` find no record: exit 10; `edit` has no text to replace: exit 2
     if command == "check":
         expected = 0
-    elif command in ("respond", "stop", "reject", "drop-reply"):
+    elif command in ("respond", "stop", "reject", "drop-reply", "confirm", "approve"):
         expected = 10
     else:
         expected = 2 if command == "edit" else 1
@@ -1175,7 +1177,7 @@ def test_override_escalation_is_accepted_only_on_respond_and_confirm(
 ) -> None:
     extra = ["--dry-run"] if command == "respond" else []  # nothing to ask: exit 10 not_found
     code = run(capsys, *argv_for(command, "--override-escalation", "--actor", "human:a", *extra))[0]
-    accepted = {"respond": 10, "confirm": 1, "approve": 1}
+    accepted = {"respond": 10, "confirm": 10, "approve": 10}
     assert code == accepted.get(command, 2)
 
 
@@ -1189,7 +1191,7 @@ def test_expect_rejects_anything_but_64_lowercase_hex(
 
 
 def test_expect_accepts_64_lowercase_hex(capsys: pytest.CaptureFixture[str]) -> None:
-    assert run(capsys, "confirm", "rp-aaaaaaaa", "--expect", "0123456789abcdef" * 4)[0] == 1
+    assert run(capsys, "confirm", "rp-aaaaaaaa", "--expect", "0123456789abcdef" * 4)[0] == 10
 
 
 def test_abbreviated_flags_are_rejected(capsys: pytest.CaptureFixture[str]) -> None:
