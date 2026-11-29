@@ -291,6 +291,9 @@ class Finalizer:
                 self._step(row.id, "left_running")
                 return  # nothing is decided: the next pass asks again
             job.root = root if found == "ok" else GONE_ROOT
+            # TODO(#29): this re-runs the whole diff stage (network clean checkout, extract, git,
+            # remove) on every pass for a done round; #29 must persist the stage result and
+            # remove the re-run.
             job.check_done(end, shown)
             state = self._state(row.id)
             if state == "running":

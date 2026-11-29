@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import sqlite3
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -218,6 +219,19 @@ def _added_lines(text: bytes, files: Sequence[str]) -> Iterable[tuple[int, str |
             yield number, path, line[1:]
 
 
+def _header_count(text: bytes) -> int:
+    """The number of ``diff --git`` headers of a patch (outside hunks, as ``_added_lines``)."""
+    count = 0
+    in_hunk = False
+    for line in text.split(b"\n"):
+        if line.startswith(b"diff --git "):
+            count += 1
+            in_hunk = False
+        elif not in_hunk and line.startswith(b"@@ "):
+            in_hunk = True
+    return count
+
+
 def _secret_lines(where: str, text: str) -> list[Flag]:
     out: list[Flag] = []
     for number, line in enumerate(text.encode("utf-8", "replace").split(b"\n"), start=1):
@@ -247,6 +261,7 @@ def review_flags(
     added = list(_added_lines(text, touched))
     found += [Flag(p, "long_line", n) for n, p, line in added if len(line) > LONG_LINE_BYTES]
     found += [Flag(p, "secret_pattern", n) for n, p, line in added if _SECRET_RE.search(line)]
+    # todo(#33): #33 owns which text (raw artifact message or cleaned) these line numbers count
     found += _secret_lines("commit_message", message)
     for comment_id, body in replies:
         found += _secret_lines(comment_id, body)
@@ -301,6 +316,10 @@ def assemble(
     counted = parse_numstat(numstat)
     if sorted(p for _, p in listed) != sorted(e.path for e in counted):
         raise DiffParseError("the name-status and numstat listings name different paths")
+    if _header_count(text) != len(listed):
+        # a typechange prints two headers for one listed path: the positional mapping of added
+        # lines to paths would be wrong, so the listing and the patch must agree (fail closed)
+        raise DiffParseError("the patch and the name-status listing do not have the same files")
     touched = tuple(p for _, p in listed)
     flags = review_flags(
         touched=touched, numstat=counted, text=text, message=message, replies=replies,
@@ -317,7 +336,6 @@ def assemble(
 # ---- the stage -----------------------------------------------------------------------------------
 
 ACTOR: Final = "auto:review-respond"
-CALL_TIMEOUT: Final = 120.0  # seconds one wtctl call of the stage may take (create fetches)
 REMOVE_TIMEOUT: Final = 30.0
 MAX_DIFF_BYTES: Final = 32 * 1024 * 1024  # a larger patch is not stored: diff_failed
 MAX_LISTING_BYTES: Final = 8 * 1024 * 1024
@@ -327,8 +345,10 @@ _WT_RE: Final = re.compile(r"wt-[a-z2-7]{8}")
 @dataclass(frozen=True)
 class DiffOutcome:
     """The stage's answer: ``stored`` on success, else ``failure`` (``diff_failed``,
-    ``empty_result`` or ``artifact_invalid`` with ``detail`` ``path_state``) and a sanitized,
-    one-line ``message`` for the log (it never carries a path or any agent text)."""
+    ``empty_result`` or ``artifact_invalid`` with ``detail`` ``path_state``) and a one-line
+    ``message`` for a developer. It is sanitized and cut, and may quote a path of the
+    artifact (a path-state check or wtctl's own text names it); the job logs only the fixed failure
+    code (``Job._warn(outcome.failure)``), never this text."""
 
     stored: StoredDiff | None = None
     failure: str | None = None
@@ -354,6 +374,10 @@ def _nul_list(paths: Iterable[str]) -> bytes:
     return b"".join(p.encode("utf-8") + b"\0" for p in paths)
 
 
+class ForeignCleanError(CliError):
+    """The id wtctl answered is already recorded for another round or use: not ours to remove."""
+
+
 def record_clean(lease: Lease, round_id: str, throwaway_id: str, now: float) -> None:
     """Record a clean checkout of this round in its own transaction (``throwaway_cleanups``,
     role ``clean``, ``pending``), before anything else is done with it: the cleanup removes it
@@ -369,7 +393,9 @@ def record_clean(lease: Lease, round_id: str, throwaway_id: str, now: float) -> 
         ).fetchone()
         if known is not None:
             if tuple(known) != (round_id, "clean"):
-                raise CliError("internal", "a throwaway id is already recorded for another use")
+                raise ForeignCleanError(
+                    "internal", "a throwaway id is already recorded for another use"
+                )
             return
         conn.execute(
             "INSERT INTO throwaway_cleanups (throwaway_id, round, role, state, failed_passes,"
@@ -488,7 +514,10 @@ class DiffStage:
             self.warn("clean_remove_failed")
             return
         if result.returncode in (0, 10) and not result.timed_out and not result.overflow:
-            mark_clean_removed(self.lease, round_id, wt, self.now())
+            try:
+                mark_clean_removed(self.lease, round_id, wt, self.now())
+            except (CliError, ValueError, sqlite3.Error):
+                self.warn("clean_remove_failed")  # the row stays pending: the cleanup retries
         else:
             self.warn("clean_remove_failed")
 
@@ -505,11 +534,21 @@ class DiffStage:
         doc = _doc(result.json)
         record = _doc(doc.get("record"))
         wt, path = record.get("id"), record.get("path")
-        if not (isinstance(wt, str) and _WT_RE.fullmatch(wt) and isinstance(path, str)):
+        if not (isinstance(wt, str) and _WT_RE.fullmatch(wt)):
             raise _Fail("the clean checkout record is unreadable")
-        # recorded at once (its own transaction), before the record is judged
-        record_clean(self.lease, round_id, wt, self.now())
+        # from here the checkout exists and is ours to remove, whatever else is wrong with the
+        # record: removal is attempted at the end of the run, and the row is written at once
         self._made.append(wt)
+        try:
+            record_clean(self.lease, round_id, wt, self.now())
+        except (CliError, ValueError, sqlite3.Error) as exc:
+            if isinstance(exc, ForeignCleanError):
+                self._made.remove(wt)  # recorded for something else: never removed from here
+            raise _Fail(
+                f"the clean checkout could not be recorded ({type(exc).__name__})"
+            ) from None
+        if not isinstance(path, str):
+            raise _Fail("the clean checkout record is unreadable")
         if (
             record.get("object_type") != "throwaway"
             or doc.get("reused") is not False
@@ -561,7 +600,7 @@ class DiffStage:
             raise _Fail("wtctl extract could not run") from None
         if not done.ok:
             raise _Fail(f"wtctl extract refused or failed (exit {done.returncode})")
-        removed = self._check_extract(done, clean_root, changed, deleted)
+        removed = self._check_extract(done, round_throwaway, clean_root, changed, deleted)
         pathspec = [*changed, *removed]
         git = HardenedGit(self.git_gateway, checkout=clean_root, home=os.fspath(self.state.path))
         if pathspec:
@@ -590,21 +629,33 @@ class DiffStage:
 
     @staticmethod
     def _check_extract(
-        done: Result, clean_root: str, changed: Sequence[str], deleted: Sequence[str]
+        done: Result,
+        source_id: str,
+        clean_root: str,
+        changed: Sequence[str],
+        deleted: Sequence[str],
     ) -> list[str]:
         """wtctl's own report against review-respond's lists: it wrote exactly the changed paths
-        into the clean checkout it was told to and deleted only listed paths. Returns the deleted
-        paths that existed (the others are ``absent`` and are not staged)."""
+        into the clean checkout it was told to and deleted only listed paths, for the record it
+        was asked about (``record_id`` is the source throwaway), and did not run dry. Returns the
+        deleted paths that existed (the others are ``absent`` and are not staged)."""
         doc = _doc(done.json)
         written, gone = doc.get("written"), doc.get("deleted")
         if (
             doc.get("dest") != clean_root
+            or doc.get("record_id") != source_id
+            or doc.get("dry_run") is not False
             or not isinstance(written, list)
             or not isinstance(gone, list)
         ):
             raise _Fail("wtctl extract reported another destination or an unreadable result")
         wrote = [_doc(w).get("path") for w in written]  # pyright: ignore[reportUnknownVariableType]
-        if sorted(map(str, wrote)) != sorted(changed) or len(set(map(str, wrote))) != len(wrote):
+        names = [w for w in wrote if isinstance(w, str)]
+        if (
+            len(names) != len(wrote)
+            or sorted(names) != sorted(changed)
+            or len(set(names)) != len(names)
+        ):
             raise _Fail("wtctl extract wrote paths other than the artifact's changed files")
         existed: list[str] = []
         seen: set[str] = set()

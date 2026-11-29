@@ -94,3 +94,28 @@ def test_the_round_throwaway_and_the_clean_checkout_are_both_handled(
     assert env.lease is not None
     report = cleaner.run_pr(env.lease, env.pr)
     assert sorted(report.removed) == sorted([WT1, CLEAN])
+
+
+def test_a_pass_looks_at_no_more_than_max_per_pr_throwaways_in_all(
+    env: Env, store: Store, cleaner: Cleanup, fakes: Fakes
+) -> None:
+    from review_respond.cleanup import MAX_PER_PR
+
+    rid = ended(env, "running")  # WT1 recorded on the round
+    lease = store.try_acquire(round_lease_key(rid), heartbeat=None)
+    assert lease is not None
+    ids = [f"wt-cleana{'abcde'[i // 6]}{'234567'[i % 6]}" for i in range(25)]
+    for i, wt in enumerate(ids):
+        diffstore.record_clean(lease, rid, wt, float(i))
+    lease.release()
+    env.rounds.to_failed(rid, "diff_failed", counted=True)
+    script_show(fakes, WT1, rid)
+    script_remove(fakes, WT1, rid)
+    for wt in ids[: MAX_PER_PR - 1]:  # only these may be asked for
+        script_show(fakes, wt, rid, role="clean")
+        script_remove(fakes, wt, rid)
+    assert env.lease is not None
+    report = cleaner.run_pr(env.lease, env.pr)
+    assert len(report.removed) == MAX_PER_PR
+    assert WT1 in report.removed  # the round throwaway goes first, then the oldest clean rows
+    assert report.removed[1:] == ids[: MAX_PER_PR - 1]

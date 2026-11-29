@@ -40,7 +40,8 @@ Seams owned by later issues:
   TODO(#29): re-verify: terminal round implies terminal record (pushing/pending record keeps the
   round pending); #29 must end the record and settle the round in one transaction and re-check
   cleanup selection (``tests/test_cleanup.py`` has a tripwire for the day a ``records`` table
-  exists).
+  exists); the role=clean selection (``cleans`` and its ``prs_with_work`` union) is part of it:
+  a clean checkout must never be removed while a pending record needs it.
 - TODO(#39): ``prune`` removes unknown-labelled throwaways older than a day and deletes the
   ``throwaway_cleanups`` rows with their rounds (the foreign key cascades).
 """
@@ -153,6 +154,7 @@ class Cleanup:
             "   AND NOT EXISTS (SELECT 1 FROM throwaway_cleanups c"
             "                   WHERE c.throwaway_id = r.throwaway_id"
             "                   AND (c.state != 'pending' OR c.round != r.id))"
+            # TODO(#29): the role=clean union below must follow the record states too
             " UNION SELECT r.pr FROM rounds r JOIN throwaway_cleanups c ON c.round = r.id"
             "  WHERE c.role = 'clean' AND c.state = 'pending'"
             "  AND r.state NOT IN ('queued', 'running')"
@@ -224,6 +226,9 @@ class Cleanup:
         # the clean checkouts of record time (``diffstore.DiffStage``, role ``clean``): recorded
         # before anything was done with them, removed once the round is not queued or running
         # (the stage removes its own right after the diff; this is the leak path)
+        # TODO(#29): a clean checkout must never be removed while a pending record needs it
+        # (the confirm-time checkout is named on the record): re-check this selection with the
+        # record states.
         cleans = conn.execute(
             "SELECT c.round, c.throwaway_id FROM throwaway_cleanups c JOIN rounds r"
             " ON r.id = c.round WHERE r.pr = ? AND c.role = 'clean' AND c.state = 'pending'"
@@ -231,7 +236,8 @@ class Cleanup:
             " ORDER BY c.updated_at, c.throwaway_id LIMIT ?",
             (pr, MAX_PER_PR),
         ).fetchall()
-        items += [(round_id, wt, "clean") for round_id, wt in cleans]
+        # at most MAX_PER_PR throwaways in all (the two queries each take that many)
+        items = (items + [(round_id, wt, "clean") for round_id, wt in cleans])[:MAX_PER_PR]
         for round_id, wt, role in items:
             if self._call_timeout() is None:
                 return  # the rest stays pending for the next pass (the lease is not held long)

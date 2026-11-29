@@ -952,6 +952,8 @@ class Job:
         if artifact is None or self.root is None:
             self._warn("root_unknown")
             return self._failed_internal()
+        # TODO(#29): the finalizer calls this again for every pass of a done round; #29 must
+        # persist the stage result (the stored diff and its record) and drop that re-run.
         outcome = DiffStage(
             wtctl=self.gw.wtctl,
             git_gateway=self.spawn_gw,

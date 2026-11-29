@@ -12,6 +12,7 @@ from review_respond.diffstore import (
     Flag,
     NumstatEntry,
     OffLimits,
+    assemble,
     parse_name_status,
     parse_numstat,
     review_flags,
@@ -308,6 +309,71 @@ def test_flags_are_capped_at_100_and_then_one_truncated_entry_follows() -> None:
     assert all(f.cause == "off_limits" for f in got[:-1])
     assert flags_of(touched=paths[:100], patterns=(".github/**",))[-1].cause == "off_limits"
     assert len(flags_of(touched=paths[:100], patterns=(".github/**",))) == 100
+
+
+@pytest.mark.parametrize("count", [100, 101, 102])
+def test_the_cap_is_100_flags_plus_one_truncated_for_more(count: int) -> None:
+    paths = tuple(f".github/f{i}" for i in range(count))
+    got = flags_of(touched=paths, patterns=(".github/**",))
+    if count == 100:
+        assert len(got) == 100 and all(f.cause == "off_limits" for f in got)
+    else:
+        assert len(got) == 101
+        assert got[-1] == Flag(None, "truncated", None)
+        assert all(f.cause == "off_limits" for f in got[:100])
+        assert got[99] == Flag(".github/f99", "off_limits", None)
+
+
+def test_the_hunk_state_is_reset_on_every_file_header() -> None:
+    """The second file's own header lines (``+++ b/ghp_x.py``, a >2000 byte path) are not added
+    lines, whatever state the first file's hunk left."""
+    long_name = "d" * 2100 + ".py"
+    text = patch("a.py", "ok") + patch("ghp_x.py", "ok") + patch(long_name, "ok")
+    got = flags_of(
+        touched=("a.py", "ghp_x.py", long_name),
+        numstat=tuple(NumstatEntry(1, 0, p) for p in ("a.py", "ghp_x.py", long_name)),
+        text=text,
+    )
+    assert got == ()
+
+
+def test_an_added_line_starting_with_plus_plus_space_is_still_scanned() -> None:
+    assert flags_of(text=patch("a.py", "++ ghp_x")) == (Flag("a.py", "secret_pattern", 7),)
+    assert flags_of(text=patch("a.py", "-- ghp_x")) == (Flag("a.py", "secret_pattern", 7),)
+
+
+def test_two_secret_lines_in_one_file_give_two_flags() -> None:
+    got = flags_of(text=patch("a.py", "ghp_a", "ok", "ghp_b"))
+    assert got == (Flag("a.py", "secret_pattern", 7), Flag("a.py", "secret_pattern", 9))
+
+
+def test_two_secret_lines_in_one_message_give_two_flags() -> None:
+    got = flags_of(message="ghp_a\nok\nglpat-b")
+    assert got == (
+        Flag("commit_message", "secret_pattern", 1),
+        Flag("commit_message", "secret_pattern", 3),
+    )
+
+
+def test_a_typechange_prints_two_headers_and_the_assembly_fails_closed() -> None:
+    """``T`` lists one path but git prints a deletion and an addition: the positional mapping of
+    added lines to paths would blame the wrong file, so the stored diff is refused."""
+    text = (
+        b"diff --git a/link b/link\ndeleted file mode 120000\nindex 1111111..0000000\n"
+        b"--- a/link\n+++ /dev/null\n@@ -1 +0,0 @@\n-target\n\\ No newline at end of file\n"
+        b"diff --git a/link b/link\nnew file mode 100644\nindex 0000000..2222222\n"
+        b"--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+content\n"
+    ) + patch("b.py", "ghp_x")
+    with pytest.raises(DiffParseError):
+        assemble(
+            text=text,
+            name_status=b"T\0link\0A\0b.py\0",
+            numstat=b"1\t1\tlink\x001\t0\tb.py\0",
+            message="m",
+            replies=(),
+            off_limits=OffLimits(["nothing"]),
+            diff_bytes=1 << 30,
+        )
 
 
 def test_the_order_is_off_limits_binary_oversized_long_secret() -> None:

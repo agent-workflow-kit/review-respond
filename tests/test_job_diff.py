@@ -133,7 +133,7 @@ def test_a_removal_that_is_refused_leaves_the_checkout_recorded(scene: Scene) ->
     assert clean_rows(scene) == [(CLEAN, "clean", "pending")]
 
 
-def test_a_job_killed_in_the_middle_of_extract_leaves_only_a_recorded_clean_checkout(
+def test_a_job_killed_while_extract_runs_leaves_a_recorded_clean_checkout_for_the_cleanup(
     world: World, capsys: pytest.CaptureFixture[str], gateway: Gateway
 ) -> None:
     sc = make_round(world, capsys)
@@ -145,11 +145,14 @@ def test_a_job_killed_in_the_middle_of_extract_leaves_only_a_recorded_clean_chec
     script_wait(sc)
     script_show(sc, show_after(sc, artifact=artifact_file(sc, good_artifact())))
     script_clean(sc, remove=False)
-    # extract answers late: the job is killed while it waits
+    # extract answers late (a few seconds, so the fake cannot linger): the job is killed while it
+    # waits. This shows: the clean row is recorded before extract starts, the round stays running
+    # and the cleanup removes the row's checkout; it does not test extract's own atomicity (the
+    # double's is tested in test_diffstage.py).
     entries = sc.fakes._load()["entries"]  # type: ignore[attr-defined]
     for entry in entries:
         if entry["command"] == "extract":
-            entry["result"]["sleep"] = 30.0
+            entry["result"]["sleep"] = 5.0
     sc.fakes._save({"entries": entries})  # type: ignore[attr-defined]
     proc = start_job(sc)
     wait_for(sc, "wtctl", "extract")
@@ -157,8 +160,15 @@ def test_a_job_killed_in_the_middle_of_extract_leaves_only_a_recorded_clean_chec
     assert clean_rows(sc) == [(CLEAN, "clean", "pending")]
     os.kill(proc.pid, signal.SIGKILL)
     proc.communicate(timeout=60)
-    time.sleep(0.2)
-    row = sc.round()
+    deadline = time.monotonic() + 10.0
+    while True:  # bounded poll: the killed job's state is readable
+        try:
+            row = sc.round()
+            break
+        except Exception:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
     # no half state: the round is still running, nothing was recorded for it, the comments stay
     # delivered, and the recorded clean checkout is what is left for the cleanup
     assert (row["state"], row["failure_reason"]) == ("running", None)

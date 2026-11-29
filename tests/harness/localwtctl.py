@@ -5,19 +5,29 @@ The scripted process fakes (``tests/fakebin``) only print canned answers; the di
 files to actually move, so its tests use this double through the same ``Wtctl`` method names and
 ``Result`` type. Every answer is validated against the pinned wtctl schemas.
 
-UNVERIFIED against a real wtctl (listed for #5): the extraction rules below are written from
-wtctl's interface (Extraction rules) at the pinned version, not observed: the order and wording of
-per-path errors, ``dest_conflict`` for a destination that is not a regular file, the mode rules
-(an existing file keeps its mode minus setuid, setgid and sticky; a new file is 0644), the 1 MiB
-file limit and the all-or-nothing validation.
+UNVERIFIED against a real wtctl (listed for #5 and #42): the extraction rules below are written
+from wtctl's interface (Extraction rules) at the pinned version, not observed: the order and
+wording of per-path errors (one error per path, the first problem only: validation,
+``git_component``, ``duplicate``, then source, then destination), ``dest_conflict`` for a
+destination that is not a regular file, the mode rules (an existing file keeps its mode minus
+setuid, setgid and sticky; a new file is 0644), the 1 MiB file limit and the all-or-nothing
+validation. Not modelled at all:
+the limits ``max_files`` (1000), ``max_total_bytes`` (50 MiB) and ``--max-size``, ``in_use``
+(exit 20), the error code of a symlinked intermediate component, mode 0755 of created
+directories, the random name of the temporary file, the content of ``create`` against the remote
+ref (the double commits what the test gives it) and a reused clean record. ``git_component`` knows
+only the plain ``.git`` aliases (case, trailing dots and spaces, ``git~<n>``), not the HFS and NTFS
+ignorable code points, and ``duplicate`` folds with NFC and casefold only.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,6 +52,27 @@ def _error(code: str, exit_code: int, message: str, **extra: Any) -> Result:
     doc = {"error": {"code": code, "message": message, **extra}}
     schemas.validate("wtctl/cli/error.json", doc)
     return _result(doc, exit_code)
+
+
+_B32 = "abcdefghijklmnopqrstuvwxyz234567"
+
+
+def _clean_id(n: int) -> str:
+    """``wt-cleanaa2`` for the first checkout, then ``wt-cleanaa3`` ...; always ``wt-`` and 8
+    characters of ``[a-z2-7]`` (the real id alphabet), however many are made."""
+    k = n - 1
+    return f"wt-cleana{_B32[(k // 6) % 32]}{'234567'[k % 6]}"
+
+
+_GIT_ALIAS = re.compile(r"(\.git|git~[0-9]+)")
+
+
+def _git_component(rel: str) -> bool:
+    return any(_GIT_ALIAS.fullmatch(c.casefold().rstrip(". ")) for c in rel.split("/"))
+
+
+def _folded(rel: str) -> str:
+    return unicodedata.normalize("NFC", rel).casefold().rstrip(". ")
 
 
 def _split(raw: bytes) -> list[str]:
@@ -84,7 +115,7 @@ class LocalWtctl:
         if self.create_exit:
             return _error("create_failed", self.create_exit, "boom")
         self._n += 1
-        wt = f"wt-cleanaa{self._n + 1}"
+        wt = _clean_id(self._n)
         path = self.world.root / "tw" / f"clean{self._n}"
         path.mkdir(parents=True)
         path.chmod(0o700)
@@ -149,28 +180,38 @@ class LocalWtctl:
             self.before_extract()
         source = self.sources.get(selector)
         dest_path = Path(dest)
-        if source is None or dest_path not in self.clean_paths.values():
-            return _error("usage", 2, "unknown record or destination")
+        if source is None:
+            return _error("not_found", 10, "no such record")
+        if dest_path not in self.clean_paths.values():
+            return _error("usage", 2, "unknown destination")
         copy = _split(Path(files_from).read_bytes()) if files_from else []
         delete = _split(Path(delete_from).read_bytes()) if delete_from else []
-        errors: list[dict[str, str]] = []
+        entries = [(rel, True) for rel in copy] + [(rel, False) for rel in delete]
+        problems: dict[int, str] = {}  # one error per entry: the first problem found
+        for i, (rel, _) in enumerate(entries):
+            if _git_component(rel):
+                problems[i] = "git_component"
+            elif path_problem(rel) is not None:
+                problems[i] = "invalid_path"
+        keys = [_folded(rel) for rel, _ in entries]
+        for i, key in enumerate(keys):
+            for j in range(i):
+                if keys[j] == key:
+                    problems.setdefault(i, "duplicate")  # the later one of an equal pair
+                elif key.startswith(keys[j] + "/") or keys[j].startswith(key + "/"):
+                    problems.setdefault(i, "duplicate")  # both members of a prefix pair
+                    problems.setdefault(j, "duplicate")
         payload: dict[str, bytes] = {}
-        seen: set[str] = set()
-        for rel in (*copy, *delete):
-            problem = path_problem(rel)
-            if problem is not None or rel.casefold() in seen:
-                errors.append({"path": rel, "error": "invalid_path"})
-            seen.add(rel.casefold())
-        for rel in copy:
-            err = self._source_problem(source, rel)
+        for i, (rel, is_copy) in enumerate(entries):
+            if i in problems:
+                continue
+            err = self._source_problem(source, rel) if is_copy else None
+            err = err or self._dest_problem(dest_path, rel)
             if err is not None:
-                errors.append({"path": rel, "error": err})
-            elif not any(e["path"] == rel for e in errors):
+                problems[i] = err
+            elif is_copy:
                 payload[rel] = (source / rel).read_bytes()
-        for rel in (*copy, *delete):
-            err = self._dest_problem(dest_path, rel)
-            if err is not None:
-                errors.append({"path": rel, "error": err})
+        errors = [{"path": entries[i][0], "error": code} for i, code in sorted(problems.items())]
         if errors:
             return _error("extract_invalid", 12, f"{len(errors)} paths refused",
                           details={"paths": errors})  # fmt: skip

@@ -7,8 +7,12 @@ paths, refusals of ``extract`` and a clean checkout that is not ours."""
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import hashlib
 import os
+import re
+import sqlite3
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,7 +24,9 @@ from review_respond import diffstore
 from review_respond.artifact import Artifact, Reply
 from review_respond.config import DEFAULT_OFF_LIMITS
 from review_respond.diffstore import DiffOutcome, DiffStage, Flag, pending_clean_ids
+from review_respond.errors import CliError
 from review_respond.gateway import Gateway, Result
+from review_respond.hgit import HardenedGit
 from review_respond.rounds import Rounds
 from review_respond.store import Lease, Store, open_state_dir, round_lease_key
 from tests.harness.localwtctl import LocalWtctl
@@ -440,8 +446,9 @@ def test_a_path_that_became_a_symlink_after_the_check_is_refused_atomically(rig:
     assert (out.failure, out.stored) == ("diff_failed", None)
     (path,) = rig.wtctl.removed_ids
     assert path == "wt-cleanaa2"
-    # atomic: the clean checkout was never half written (it is gone; the first file was not
-    # written before the refusal either)
+    # asserted: the stage failed closed, removed its checkout and kept the row marked removed
+    # (the checkout is gone, so this test cannot show what the refused extract wrote: the double's
+    # own atomicity is tested in test_the_double_writes_nothing_when_a_later_path_is_refused)
     assert rig.clean_rows() == [("wt-cleanaa2", "removed")]
 
 
@@ -537,9 +544,10 @@ def test_the_extract_report_is_checked_against_the_lists() -> None:
 
     check = DiffStage._check_extract  # pyright: ignore[reportPrivateUsage]
     good = {
-        "dest": "/c", "written": [{"path": "a"}], "deleted": [{"path": "b", "result": "absent"}],
+        "record_id": "wt-src", "dry_run": False, "dest": "/c", "written": [{"path": "a"}],
+        "deleted": [{"path": "b", "result": "absent"}],
     }  # fmt: skip
-    assert check(result(good), "/c", ["a"], ["b"]) == []
+    assert check(result(good), "wt-src", "/c", ["a"], ["b"]) == []
     for bad in (
         good | {"dest": "/other"},
         good | {"written": [{"path": "a"}, {"path": "extra"}]},
@@ -548,9 +556,20 @@ def test_the_extract_report_is_checked_against_the_lists() -> None:
         good | {"deleted": []},
         good | {"deleted": [{"path": "b", "result": "maybe"}]},
         good | {"written": "no"},
+        good | {"dry_run": True},
+        good | {"dry_run": None},
+        {k: v for k, v in good.items() if k != "dry_run"},
+        good | {"record_id": "wt-other"},
+        {k: v for k, v in good.items() if k != "record_id"},
+        good | {"written": [{"path": None}]},
+        good | {"written": [{"path": 1}]},
+        good | {"deleted": [{"path": None, "result": "absent"}]},
     ):
         with pytest.raises(diffstore._Fail):  # pyright: ignore[reportPrivateUsage]
-            check(result(bad), "/c", ["a"], ["b"])
+            check(result(bad), "wt-src", "/c", ["a"], ["b"])
+    # a null path must not pass for a changed file called "None"
+    with pytest.raises(diffstore._Fail):  # pyright: ignore[reportPrivateUsage]
+        check(result(good | {"written": [{"path": None}]}), "wt-src", "/c", ["None"], ["b"])
 
 
 # ---- the clean checkout ------------------------------------------------------------------------
@@ -622,6 +641,156 @@ def test_the_stage_is_safe_to_run_twice(rig: Rig) -> None:
     assert first.stored is not None and second.stored is not None
     assert first.stored.text == second.stored.text
     assert first.stored.sha256 == second.stored.sha256
+
+
+@pytest.mark.parametrize("error", [CliError("internal", "x"), ValueError("x"), sqlite3.Error("x")])
+def test_a_record_that_cannot_be_written_still_removes_the_checkout(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    rig.write("a.txt", "two\n")
+    real = diffstore.record_clean
+
+    def boom(*a: Any, **kw: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(diffstore, "record_clean", boom)
+    out = rig.run(["a.txt"])
+    assert (out.failure, out.stored) == ("diff_failed", None)
+    assert rig.wtctl.removed_ids == ["wt-cleanaa2"] and not rig.wtctl.clean_paths
+    assert not rig.calls("extract")
+    monkeypatch.setattr(diffstore, "record_clean", real)
+    # the row never existed, so the later cleanup has nothing to do and nothing is left pending
+    assert pending_clean_ids(rig.lease, rig.rid) == []
+
+
+def test_a_checkout_recorded_for_another_use_is_not_removed_by_this_run(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.write("a.txt", "two\n")
+
+    def foreign(*a: Any, **kw: Any) -> None:
+        raise diffstore.ForeignCleanError("internal", "recorded for another use")
+
+    monkeypatch.setattr(diffstore, "record_clean", foreign)
+    out = rig.run(["a.txt"])
+    assert out.failure == "diff_failed" and rig.wtctl.removed_ids == []
+
+
+def test_a_record_with_a_non_string_path_is_removed_and_fails_the_diff(rig: Rig) -> None:
+    rig.write("a.txt", "two\n")
+    real = rig.wtctl.create_throwaway
+
+    def create(**kw: Any) -> Result:
+        got = real(**kw)
+        doc = copy.deepcopy(got.json)
+        doc["record"]["path"] = None
+        return dataclasses.replace(got, json=doc)
+
+    rig.wtctl.create_throwaway = create  # type: ignore[method-assign,assignment]
+    out = rig.run(["a.txt"])
+    assert (out.failure, out.stored) == ("diff_failed", None)
+    assert rig.wtctl.removed_ids == ["wt-cleanaa2"]
+    assert rig.clean_rows() == [("wt-cleanaa2", "removed")]
+    assert not rig.calls("extract")
+
+
+def test_a_staged_gitlink_change_shows_in_the_stored_diff(rig: Rig) -> None:
+    """``--ignore-submodules=all`` would hide it from the listing and ``--quiet`` (an empty stored
+    diff over a commit that moves the pointer)."""
+    home = rig.world.root / "h"
+    home.mkdir()
+    root = _new_repo(rig)
+    git = HardenedGit(rig.gateway, checkout=str(root), home=str(home))
+    plain_git(
+        rig.world, ["update-index", "--add", "--cacheinfo", f"160000,{'c' * 40},sub"], cwd=root
+    )
+    plain_git(rig.world, ["commit", "-q", "-m", "sub"], cwd=root)
+    plain_git(rig.world, ["update-index", "--cacheinfo", f"160000,{'d' * 40},sub"], cwd=root)
+    quiet = git.run("diff", ["--cached", "--quiet"])
+    assert quiet.returncode == 1
+    status = git.run("diff", ["--cached", "--name-status", "-z"])
+    assert status.stdout == "M\0sub\0"
+
+
+def _new_repo(rig: Rig) -> Path:
+    path = rig.world.root / "tw" / "gitlink"
+    path.mkdir(parents=True)
+    plain_git(rig.world, ["init", "-q", "-b", "main", "."], cwd=path)
+    (path / "f").write_text("x\n")
+    plain_git(rig.world, ["add", "f"], cwd=path)
+    plain_git(rig.world, ["commit", "-q", "-m", "base"], cwd=path)
+    return path
+
+
+# ---- the double itself -------------------------------------------------------------------------
+
+
+def _extract_lists(
+    rig: Rig, tmp_path: Path, copy: Sequence[str], delete: Sequence[str] = ()
+) -> Result:
+    res = rig.wtctl.create_throwaway(repo="r", ref=HEAD, labels=[], source="remote")
+    wt = res.json["record"]["id"]
+    dest = rig.wtctl.clean_paths[wt]
+    files = tmp_path / "files.lst"
+    files.write_bytes(b"".join(p.encode() + b"\0" for p in copy))
+    dels = tmp_path / "dels.lst"
+    dels.write_bytes(b"".join(p.encode() + b"\0" for p in delete))
+    return rig.wtctl.extract(
+        ROUND_TW, dest=dest, files_from=files if copy else None,
+        delete_from=dels if delete else None,
+    )  # fmt: skip
+
+
+def test_the_double_writes_nothing_when_a_later_path_is_refused(rig: Rig, tmp_path: Path) -> None:
+    rig.write("a.txt", "two\n")
+    result = _extract_lists(rig, tmp_path, ["a.txt", "missing.txt"])
+    assert result.returncode == 12
+    (dest,) = rig.wtctl.clean_paths.values()  # checked before any removal
+    assert (dest / "a.txt").read_text() == "one\n"
+
+
+def test_the_double_reports_one_error_per_path_the_first_problem_only(
+    rig: Rig, tmp_path: Path
+) -> None:
+    rig.write("a.txt", "two\n")
+    result = _extract_lists(rig, tmp_path, ["../x", "missing", ".GIT/config", "a.txt"])
+    got = [(e["path"], e["error"]) for e in result.json["error"]["details"]["paths"]]
+    assert got == [
+        ("../x", "invalid_path"),
+        ("missing", "not_found"),
+        (".GIT/config", "git_component"),
+    ]
+
+
+def test_the_double_reports_git_aliases_and_duplicates(rig: Rig, tmp_path: Path) -> None:
+    rig.write("a.txt", "two\n")
+    rig.write("d/b.txt", "two\n")
+    result = _extract_lists(
+        rig, tmp_path, ["a.txt", "A.TXT", "d", "d/b.txt", "x/.git. /y", "git~1"]
+    )
+    got = [(e["path"], e["error"]) for e in result.json["error"]["details"]["paths"]]
+    assert got == [
+        ("A.TXT", "duplicate"), ("d", "duplicate"), ("d/b.txt", "duplicate"),
+        ("x/.git. /y", "git_component"), ("git~1", "git_component"),
+    ]  # fmt: skip
+
+
+def test_the_double_answers_not_found_for_an_unknown_selector(rig: Rig, tmp_path: Path) -> None:
+    res = rig.wtctl.create_throwaway(repo="r", ref=HEAD, labels=[], source="remote")
+    dest = rig.wtctl.clean_paths[res.json["record"]["id"]]
+    files = tmp_path / "f.lst"
+    files.write_bytes(b"a.txt\0")
+    assert rig.wtctl.extract("wt-nope", dest=dest, files_from=files).returncode == 10
+
+
+def test_the_double_makes_ids_the_stage_accepts_for_many_checkouts(rig: Rig) -> None:
+    ids = [
+        rig.wtctl.create_throwaway(repo="r", ref=HEAD, labels=[]).json["record"]["id"]
+        for _ in range(40)
+    ]
+    assert len(set(ids)) == 40
+    assert all(re.fullmatch(r"wt-[a-z2-7]{8}", i) for i in ids)
+    assert ids[0] == "wt-cleanaa2"
 
 
 _ = Callable
