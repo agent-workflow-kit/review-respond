@@ -225,7 +225,7 @@ def test_decision_ids_are_collected_from_stdout(
     d = script("d", """echo '{"decision_id": ["gate:3", "bad id!"]}'""")
     cfg = config(pre_round=cmds(a, b, c, d))
     result = runner(gateway, cfg, world).run_pre("pre-round", PRE_ROUND)
-    assert result.decision_ids == ("gate:1", "gate:2")  # an invalid list is ignored whole
+    assert result.decision_ids == ("gate:1", "gate:2", "gate:3")  # only the invalid one is dropped
 
 
 def test_a_veto_keeps_the_decision_ids_it_printed(
@@ -402,3 +402,258 @@ def test_an_async_hook_is_stopped_by_its_watchdog_at_the_timeout(
             return
         time.sleep(0.1)
     pytest.fail("the async hook outlived its timeout")
+
+
+# ---- the watchdog of an async hook ------------------------------------------------------------
+
+
+def _wait_pid(path: Path, seconds: float = 15) -> int:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if path.exists() and path.read_text().strip():
+            return int(path.read_text())
+        time.sleep(0.05)
+    pytest.fail(f"{path.name} was never written")
+
+
+def _gone(pid: int, seconds: float = 15) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _async_cfg(hook: str) -> Config:
+    return config(post_attention=cmds(hook, timeout=1, **{"async": True}))
+
+
+def test_the_watchdog_kills_the_group_even_when_the_leader_exits_on_the_term(
+    env: Env, gateway: Gateway, world: World, script: Callable[..., str], hookdir: Path
+) -> None:
+    queue(env)
+    pidfile = hookdir / "member.pid"
+    # the member ignores SIGTERM; the leader dies of it within the grace period
+    hook = script("trap", f"( trap '' TERM; sleep 60 & echo $! > \"{pidfile}\"; wait ) &\nsleep 60")
+    assert deliver(env, gateway, _async_cfg(hook), world).delivered == 1
+    member = _wait_pid(pidfile)
+    try:
+        assert _gone(member), "a member that ignores SIGTERM outlived the watchdog"
+    finally:
+        _kill_recorded(member)
+
+
+def test_the_watchdog_stops_members_that_outlive_the_leader(
+    env: Env, gateway: Gateway, world: World, script: Callable[..., str], hookdir: Path
+) -> None:
+    queue(env)
+    pidfile = hookdir / "orphan.pid"
+    hook = script("orphan", f'sleep 60 &\necho $! > "{pidfile}"\nexit 0')
+    assert deliver(env, gateway, _async_cfg(hook), world).delivered == 1
+    member = _wait_pid(pidfile)
+    try:
+        assert _gone(member), "a member that outlived the leader was never stopped"
+    finally:
+        _kill_recorded(member)
+
+
+def _kill_recorded(pid: int) -> None:
+    import signal
+
+    try:
+        os.kill(pid, signal.SIGKILL)  # only the pid this test recorded
+    except ProcessLookupError:
+        pass
+
+
+# ---- the environment --------------------------------------------------------------------------
+
+
+class Warnings:
+    def __init__(self) -> None:
+        self.codes: list[tuple[str, str | None]] = []
+
+    def emit(self, event: str, fields: Any, *, level: str = "info") -> bool:
+        return True
+
+    def warning(self, code: str, *, key: str | None = None, **_: Any) -> bool:
+        self.codes.append((code, key))
+        return True
+
+
+def test_an_undecodable_variable_is_dropped_with_a_warning_and_hooks_still_run(
+    gateway: Gateway, world: World, script: Callable[..., str]
+) -> None:
+    log = Warnings()
+    environ = {**world.env, "BAD_VALUE": "x\udcffy", "BAD\udcffNAME": "v", "GOOD": "1"}
+    cfg = config(pre_round=cmds(script("ok", "exit 0")))
+    run = HookRunner(gateway, cfg, environ, log=log)
+    assert run.run_pre("pre-round", PRE_ROUND).verdict == "continue"
+    assert run.run_pre("pre-round", PRE_ROUND).verdict == "continue"
+    assert log.codes == [("hook_env_skipped", "BAD_VALUE"), ("hook_env_skipped", None)]  # once each
+
+
+def test_hook_env_leaves_out_entries_that_are_not_text() -> None:
+    skipped: list[str] = []
+    env = hook_env(
+        {"A": "1", "B": "\udc80", "C\udc80": "v", "D": "a\x00b", "E=F": "v", "": "v"}, set(),
+        hook="post-pending", object_id="rp-aaaaaaaa", object_type="pending", on_skip=skipped.append,
+    )  # fmt: skip
+    assert set(env) == {
+        "A",
+        "REVIEW_RESPOND_HOOK",
+        "REVIEW_RESPOND_ID",
+        "REVIEW_RESPOND_OBJECT_TYPE",
+    }
+    assert len(skipped) == 5
+
+
+# ---- decision ids ------------------------------------------------------------------------------
+
+
+def _ids_hook(script: Callable[..., str], hookdir: Path, name: str, ids: list[str]) -> str:
+    doc = hookdir / f"{name}.out"
+    doc.write_text(json.dumps({"decision_id": ids}))
+    return script(name, f'cat "{doc}"')
+
+
+def test_the_aggregate_of_decision_ids_is_capped_at_sixteen_with_a_warning(
+    gateway: Gateway, world: World, script: Callable[..., str], hookdir: Path
+) -> None:
+    a = _ids_hook(script, hookdir, "a", [f"a:{i}" for i in range(16)])
+    b = _ids_hook(script, hookdir, "b", [f"b:{i}" for i in range(16)])
+    log = Warnings()
+    run = HookRunner(gateway, config(pre_round=cmds(a, b)), world.env, log=log)
+    result = run.run_pre("pre-round", PRE_ROUND)
+    assert result.decision_ids == tuple(f"a:{i}" for i in range(16))
+    assert ("decision_ids_truncated", "pre-round") in log.codes
+
+
+def test_one_hook_with_more_than_sixteen_ids_keeps_the_first_sixteen(
+    gateway: Gateway, world: World, script: Callable[..., str], hookdir: Path
+) -> None:
+    a = _ids_hook(script, hookdir, "a", [f"a:{i}" for i in range(20)])
+    result = runner(gateway, config(pre_round=cmds(a)), world).run_pre("pre-round", PRE_ROUND)
+    assert result.decision_ids == tuple(f"a:{i}" for i in range(16))
+
+
+def test_an_invalid_id_in_a_list_drops_only_itself(
+    gateway: Gateway, world: World, script: Callable[..., str], hookdir: Path
+) -> None:
+    a = _ids_hook(script, hookdir, "a", ["gate:1", "bad id!", "gate:2"])
+    log = Warnings()
+    run = HookRunner(gateway, config(pre_round=cmds(a)), world.env, log=log)
+    assert run.run_pre("pre-round", PRE_ROUND).decision_ids == ("gate:1", "gate:2")
+    assert log.codes == [("decision_id_dropped", "pre-round")]  # never the value
+
+
+# ---- delivery backoff and order ---------------------------------------------------------------
+
+
+def _fail_cfg(script: Callable[..., str]) -> Config:
+    return config(post_attention=cmds(script("bad", "cat > /dev/null; exit 1")))
+
+
+def test_the_backoff_doubles_from_sixty_seconds_to_the_cap(
+    env: Env, gateway: Gateway, world: World, script: Callable[..., str]
+) -> None:
+    queue(env)
+    cfg = _fail_cfg(script)
+    now = 100.0
+    waits: list[float] = []
+    for _ in range(3):
+        assert deliver(env, gateway, cfg, world, now=now).failed == 1
+        next_at = state(env)[0][3]
+        waits.append(next_at - now)
+        now = next_at
+    assert waits == [60.0, 120.0, 240.0]
+    with env.store.transaction() as conn:
+        conn.execute("UPDATE outbox SET attempts = 10")
+    assert deliver(env, gateway, cfg, world, now=1e6).failed == 1
+    assert state(env)[0][3] - 1e6 == 3600.0
+
+
+def test_a_huge_attempt_count_neither_overflows_nor_wedges_delivery(
+    env: Env, gateway: Gateway, world: World, script: Callable[..., str]
+) -> None:
+    from tests.test_pending import record
+
+    queue(env)
+    record(env)  # another object, delivered by the same pass
+    with env.store.transaction() as conn:
+        conn.execute("UPDATE outbox SET attempts = 2000 WHERE hook = 'post-attention'")
+    cfg = config(post_attention=cmds(script("bad", "cat > /dev/null; exit 1")))
+    report = deliver(env, gateway, cfg, world, now=100.0)
+    assert (report.failed, report.delivered) == (1, 1)
+    assert [r[3] for r in state(env) if r[2] == 2001] == [3700.0]
+
+
+def test_a_row_that_is_not_due_holds_back_the_later_rows_of_its_object(
+    env: Env, gateway: Gateway, world: World, script: Callable[..., str]
+) -> None:
+    queue(env)
+    cfg = _fail_cfg(script)
+    assert deliver(env, gateway, cfg, world, now=100.0).failed == 1
+    queue(env)  # the same object, later
+    report = deliver(env, gateway, config(), world, now=101.0)  # a hook that would succeed
+    assert (report.delivered, report.held) == (0, 2)
+    assert not any(row[1] for row in state(env))
+
+
+def test_a_backlog_of_rows_in_backoff_never_hides_other_objects(
+    env: Env, gateway: Gateway, world: World
+) -> None:
+    from tests.test_pending import record
+
+    for _ in range(150):
+        queue(env)
+    with env.store.transaction() as conn:
+        conn.execute("UPDATE outbox SET next_attempt_at = 1e9, attempts = 1")
+    record(env)  # object B, a due row after all of A's
+    report = deliver(env, gateway, config(), world, now=100.0)
+    assert (report.delivered, report.held) == (1, 150)
+    assert [r[1] for r in state(env)].count(1) == 1
+
+
+# ---- pre hooks that cannot run or end badly ----------------------------------------------------
+
+
+class BrokenGateway:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def run_hook(self, *_: Any, **__: Any) -> Any:
+        from review_respond.gateway import GatewayError
+
+        self.calls += 1
+        raise GatewayError("cannot start")
+
+
+def test_a_pre_hook_that_cannot_start_vetoes_and_the_later_hooks_do_not_run(
+    world: World, script: Callable[..., str]
+) -> None:
+    fake = BrokenGateway()
+    cfg = config(pre_round=cmds(script("a", "exit 0"), script("b", "exit 0")))
+    result = HookRunner(fake, cfg, world.env).run_pre("pre-round", PRE_ROUND)  # type: ignore[arg-type]
+    assert result.verdict == "veto" and fake.calls == 1
+
+
+def test_an_exit_13_after_a_timeout_is_still_a_veto_even_with_the_override(
+    gateway: Gateway, world: World, script: Callable[..., str]
+) -> None:
+    hook = script("slow13", "trap 'exit 13' TERM\nsleep 30")
+    cfg = config(pre_round=cmds(hook, timeout=1))
+    result = runner(gateway, cfg, world).run_pre("pre-round", PRE_ROUND, override_escalation=True)
+    assert result.verdict == "veto" and result.reason == "timed out" and not result.escalated
+
+
+def test_a_flood_then_exit_13_is_still_a_veto_even_with_the_override(
+    gateway: Gateway, world: World, script: Callable[..., str]
+) -> None:
+    hook = script("flood13", "head -c 5000000 /dev/zero | tr '\\0' x\nexit 13")
+    cfg = config(pre_round=cmds(hook))
+    result = runner(gateway, cfg, world).run_pre("pre-round", PRE_ROUND, override_escalation=True)
+    assert result.verdict == "veto" and result.reason == "printed too much"

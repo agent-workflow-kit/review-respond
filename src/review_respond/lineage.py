@@ -289,13 +289,13 @@ def teardown_pass(lease: Lease, spawn: AgentSpawn) -> list[Teardown]:
             refused = passes >= TEARDOWN_REFUSED_AFTER and current.refused_at is None
             if refused:
                 changes["refused_at"] = now
-            cas_update(conn, "forks", "agent_id", current.agent_id, current.rev, changes)
-            if refused:
+            swapped = cas_update(conn, "forks", "agent_id", current.agent_id, current.rev, changes)
+            if refused and swapped:
                 outbox.queue_attention(
                     conn, object_type="pr", object_id=fork.pr, reason="teardown_refused",
                     details={"agent_id": fork.agent_id}, now=now,
                 )  # fmt: skip
-            done.append(Teardown(fork.agent_id, fork.pr, "retry", refused))
+            done.append(Teardown(fork.agent_id, fork.pr, "retry", refused and swapped))
     return done
 
 

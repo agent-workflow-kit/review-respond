@@ -84,6 +84,12 @@ def test_an_agent_escalation_queues_escalated_once_per_block(env: Env) -> None:
     assert reasons(env) == ["escalated"]
 
 
+def test_a_second_escalated_ending_while_the_block_stands_queues_nothing(env: Env) -> None:
+    env.reach("escalated")
+    env.reach("escalated")
+    assert reasons(env) == ["escalated"]
+
+
 def test_a_hook_cause_escalation_is_a_pr_event(env: Env) -> None:
     rid = env.running()
     env.rounds.to_escalated(rid, reason="r", summary="s", counted=False, cause="hook")
@@ -165,6 +171,30 @@ def test_the_episode_counts_earlier_events_of_the_same_object_and_reason(env: En
         f"{digest}.round_limit.2",
         f"{digest}.no_agent.0",
     ]
+
+
+def test_once_looks_only_at_events_of_the_same_reason(env: Env) -> None:
+    attention(env, reason="no_agent", details={"pr": env.pr})
+    assert attention(env, once=True) is not None  # another reason on the object does not count
+    assert attention(env, once=True) is None
+
+
+def test_the_episode_stays_monotonic_after_older_rows_are_gone(env: Env) -> None:
+    for _ in range(3):
+        attention(env)
+    digest = outbox.pr_digest(env.pr)
+    with env.store.transaction() as conn:
+        conn.execute("DELETE FROM outbox WHERE dedupe_key = ?", (f"{digest}.round_limit.0",))
+    attention(env)  # a count would give 2 again, which exists
+    attention(env, reason="no_agent", details={"pr": env.pr})
+    with env.store.transaction() as conn:
+        conn.execute("DELETE FROM outbox WHERE reason = 'no_agent'")
+    attention(env, reason="no_agent", details={"pr": env.pr})
+    keys = [r["dedupe_key"] for r in rows(env)]
+    assert keys == [
+        f"{digest}.round_limit.1", f"{digest}.round_limit.2", f"{digest}.round_limit.3",
+        f"{digest}.no_agent.0",
+    ]  # fmt: skip
 
 
 def test_once_queues_a_cause_a_single_time(env: Env) -> None:

@@ -26,12 +26,13 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol
 
 from . import due, outbox
-from .actor import check_decision_ids
+from .actor import parse_decision_id
+from .audit import MAX_DECISION_IDS
 from .config import Config, HookCmd
 from .errors import CliError
 from .gateway import Gateway, GatewayError
@@ -40,6 +41,8 @@ from .store import Lease
 
 MAX_REASON_CHARS: Final = 512
 BATCH: Final = 100
+MAX_KEY_CHARS: Final = 256  # the ``key`` of a log warning
+BACKOFF_MAX_DOUBLINGS: Final = 16  # 60 s * 2**16 is far past the cap: no huge power
 BACKOFF_BASE_SECONDS: Final = 60.0
 BACKOFF_MAX_SECONDS: Final = 3600.0
 ESCALATE_EXIT: Final = 13
@@ -61,22 +64,43 @@ def hook_env(
     hook: str,
     object_id: str,
     object_type: str,
+    on_skip: Callable[[str], None] | None = None,
 ) -> dict[str, str]:
-    """The environment of one hook run (see the module doc)."""
-    env = {
-        k: v
-        for k, v in environ.items()
-        if k not in token_envs and not k.startswith("REVIEW_RESPOND_")
-    }
+    """The environment of one hook run (see the module doc). An entry whose name or value is not
+    valid UTF-8 text (a lone surrogate, a NUL, an empty name or one with ``=``) is left out, and
+    ``on_skip`` is called with its name: the gateway refuses such an environment whole, which
+    would make every hook fail."""
+    env: dict[str, str] = {}
+    for k, v in environ.items():
+        if k in token_envs or k.startswith("REVIEW_RESPOND_"):
+            continue
+        if not _env_text_ok(k, name=True) or not _env_text_ok(v, name=False):
+            if on_skip is not None:
+                on_skip(k)
+            continue
+        env[k] = v
     env["REVIEW_RESPOND_HOOK"] = hook
     env["REVIEW_RESPOND_ID"] = object_id
     env["REVIEW_RESPOND_OBJECT_TYPE"] = object_type
     return env
 
 
-def _decisions(stdout: str) -> list[str]:
-    """``decision_id`` of a hook's stdout (a JSON object; a string or a list of strings). Anything
-    else, or an id that does not fit the grammar, is ignored."""
+def _env_text_ok(text: str, *, name: bool) -> bool:
+    if name and (not text or "=" in text):
+        return False
+    if "\x00" in text:
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _decisions(stdout: str, dropped: Callable[[], None] = lambda: None) -> list[str]:
+    """``decision_id`` of a hook's stdout (a JSON object; a string or a list of strings). The ids
+    that fit the grammar are kept (at most ``MAX_DECISION_IDS``); ``dropped`` is called for each
+    value that is not kept. Anything that is not such an object is ignored."""
     if not stdout.strip():
         return []
     try:
@@ -89,10 +113,15 @@ def _decisions(stdout: str) -> list[str]:
     items: list[Any] = (
         [value] if isinstance(value, str) else value if isinstance(value, list) else []
     )  # pyright: ignore[reportUnknownVariableType]
-    try:
-        return check_decision_ids([i for i in items if isinstance(i, str)])
-    except CliError:
-        return []
+    found: list[str] = []
+    for item in items:
+        try:
+            if not isinstance(item, str):
+                raise CliError("usage", "not text")
+            found.append(parse_decision_id(item))
+        except CliError:
+            dropped()
+    return found
 
 
 @dataclass(frozen=True)
@@ -148,6 +177,7 @@ class HookRunner:
         self.environ = dict(environ)
         self.log = log
         self._tokens = {c.token_env for c in settings.hosts.values() if c.token_env}
+        self._skipped: set[str] = set()
 
     def commands(self, hook: str) -> list[HookCmd]:
         hooks = self.settings.hooks
@@ -164,8 +194,25 @@ class HookRunner:
 
     def _env(self, hook: str, object_id: str, object_type: str) -> dict[str, str]:
         return hook_env(
-            self.environ, self._tokens, hook=hook, object_id=object_id, object_type=object_type
-        )
+            self.environ, self._tokens, hook=hook, object_id=object_id, object_type=object_type,
+            on_skip=self._env_skipped,
+        )  # fmt: skip
+
+    def _env_skipped(self, name: str) -> None:
+        """Warn once per variable name (never the value) that it is not passed to hooks."""
+        if self.log is None or name in self._skipped:
+            return
+        self._skipped.add(name)
+        try:
+            name.encode("utf-8")
+            usable = len(name) <= MAX_KEY_CHARS and "\x00" not in name
+        except UnicodeEncodeError:
+            usable = False
+        self.log.warning("hook_env_skipped", key=name if usable else None)
+
+    def _warn(self, code: str, key: str | None = None) -> None:
+        if self.log is not None:
+            self.log.warning(code, key=key)
 
     def _emit(
         self,
@@ -211,8 +258,14 @@ class HookRunner:
             except GatewayError as exc:  # cannot start: a pre hook that did not run vetoes
                 self._emit(hook, object_id, None, False, started, vetoed=True)
                 return PreResult("veto", tuple(decisions), f"cannot run: {type(exc).__name__}")
-            found = _decisions(result.stdout)
-            decisions += [d for d in found if d not in decisions]
+            found = _decisions(result.stdout, lambda: self._warn("decision_id_dropped", hook))
+            fresh = [d for d in found if d not in decisions]
+            room = MAX_DECISION_IDS - len(decisions)
+            if len(fresh) > room:  # the aggregate fits what audit takes
+                self._warn("decision_ids_truncated", hook)
+                found = [d for d in found if d in decisions or d in fresh[:room]]
+                fresh = fresh[:room]
+            decisions += fresh
             code = result.returncode
             if result.ok:
                 self._emit(hook, object_id, 0, False, started, decision_ids=found)
@@ -263,16 +316,23 @@ class HookRunner:
         """Deliver the queued events (under the ``pass`` lease: one deliverer at a time)."""
         report = Delivery()
         conn = lease.store.conn
+        open_rows = conn.execute(
+            "SELECT count(*) FROM outbox WHERE delivered_at IS NULL"
+        ).fetchone()[0]
+        # Due rows only, so a backlog of rows in backoff cannot fill the batch; an object with an
+        # earlier row that is not due (in backoff) holds back all its later rows.
         rows = conn.execute(
-            "SELECT seq, event_id, hook, object_type, object_id, payload, attempts, next_attempt_at"
-            " FROM outbox WHERE delivered_at IS NULL ORDER BY seq LIMIT ?",
-            (BATCH,),
+            "SELECT o.seq, o.event_id, o.hook, o.object_type, o.object_id, o.payload, o.attempts"
+            " FROM outbox o WHERE o.delivered_at IS NULL AND o.next_attempt_at <= ?"
+            " AND NOT EXISTS (SELECT 1 FROM outbox e WHERE e.object_id = o.object_id"
+            "                 AND e.delivered_at IS NULL AND e.seq < o.seq"
+            "                 AND e.next_attempt_at > ?)"
+            " ORDER BY o.seq LIMIT ?",
+            (now, now, BATCH),
         ).fetchall()
-        held: set[str] = set()  # objects with an earlier event that is not delivered
-        for seq, event_id, hook, object_type, object_id, payload, attempts, due_at in rows:
-            if object_id in held or due_at > now:
-                held.add(object_id)
-                report.held += 1
+        held: set[str] = set()  # objects with an earlier event that failed in this pass
+        for seq, event_id, hook, object_type, object_id, payload, attempts in rows:
+            if object_id in held:
                 continue
             lease.renew()
             row = {"hook": hook, "object_type": object_type, "object_id": object_id,
@@ -286,12 +346,16 @@ class HookRunner:
                 report.delivered += 1
                 report.events.append(event_id)
                 continue
-            backoff = min(BACKOFF_BASE_SECONDS * 2**attempts, BACKOFF_MAX_SECONDS)
+            backoff = min(
+                BACKOFF_BASE_SECONDS * 2 ** min(attempts, BACKOFF_MAX_DOUBLINGS),
+                BACKOFF_MAX_SECONDS,
+            )
             self._mark(lease, seq, failed_at=now, next_at=now + backoff)
             held.add(object_id)
             report.failed += 1
             if self.log is not None:
                 self.log.warning("hook_failed", key=event_id)
+        report.held = open_rows - report.delivered - report.failed
         return report
 
     @staticmethod

@@ -31,9 +31,10 @@ refuses anything but plain files of this user); every row removal is one lease-c
 transaction whose ``DELETE`` repeats the selection conditions.
 
 Delivered outbox rows older than the cutoff go with ``prs`` rows and the other bookkeeping (step 5),
-except the rows that are a ``once`` marker of an object that still exists (a
-``confirm_incomplete`` of a record that is still stored, an ``ineligible_comment`` of a stored PR):
-removing one would let the same cause fire again. An event not yet delivered is never removed.
+except the newest row of each object and reason while the object exists (a stored record, PR or
+round): that row is the marker of a ``once`` cause (a ``confirm_incomplete`` of a stored record, an
+``ineligible_comment`` of a stored PR; removing one would let the cause fire again) and it keeps the
+episode numbers of the later events monotonic. An event not yet delivered is never removed.
 """
 
 from __future__ import annotations
@@ -596,10 +597,16 @@ class _Prune:
         with self.lease.transaction() as tx:
             tx.execute(
                 "DELETE FROM outbox WHERE delivered_at IS NOT NULL AND delivered_at < ?"
-                " AND NOT (reason = 'confirm_incomplete'"
-                "          AND EXISTS (SELECT 1 FROM records k WHERE k.id = outbox.object_id))"
-                " AND NOT (reason = 'ineligible_comment'"
-                "          AND EXISTS (SELECT 1 FROM prs p WHERE p.pr = outbox.object_id))",
+                # the newest row of an object and reason stays while the object does: it keeps the
+                # episode numbers of the next events monotonic (outbox.queue_attention) and is the
+                # marker of a ``once`` cause (confirm_incomplete, ineligible_comment)
+                " AND NOT (reason IS NOT NULL"
+                "          AND NOT EXISTS (SELECT 1 FROM outbox n"
+                "                          WHERE n.object_id = outbox.object_id"
+                "                          AND n.reason = outbox.reason AND n.seq > outbox.seq)"
+                "          AND (EXISTS (SELECT 1 FROM records k WHERE k.id = outbox.object_id)"
+                "               OR EXISTS (SELECT 1 FROM prs p WHERE p.pr = outbox.object_id)"
+                "               OR EXISTS (SELECT 1 FROM rounds r WHERE r.id = outbox.object_id)))",
                 (self.cutoff,),
             )
 

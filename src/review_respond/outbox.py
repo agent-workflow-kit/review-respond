@@ -11,8 +11,9 @@ nothing else. Payloads hold ids, enums, counts and fixed phrases, never comment,
 message text: the sources are the stored rows' ids and numbers only.
 
 ``dedupe_key`` is ``<object id or PR digest>.<reason>.<episode>`` for ``post-attention`` (the
-episode is the number of earlier events with the same object and reason, so a block that is set
-again after a human cleared it is a new episode), ``rp-<id>.recorded`` and ``rp-<id>.done``.
+episode is one more than the highest episode already used for the same object and reason (0 for
+the first), so a block that is set again after a human cleared it is a new episode, also after
+``prune`` removed the older rows), ``rp-<id>.recorded`` and ``rp-<id>.done``.
 ``once=True`` queues an event at most once per object and reason (``confirm_incomplete``, whose
 cause has no stored marker, and the one-time ``pr_closed``/``ineligible_comment`` events).
 
@@ -214,12 +215,18 @@ def queue_attention(
         return None
 
     def key_for(c: sqlite3.Connection) -> str:
-        episode = c.execute(
-            "SELECT count(*) FROM outbox WHERE hook = 'post-attention' AND object_id = ?"
-            " AND reason = ?",
-            (object_id, reason),
-        ).fetchone()[0]
-        return f"{_key_part(object_type, object_id)}.{reason}.{episode}"
+        part = _key_part(object_type, object_id)
+        prefix = f"{part}.{reason}."
+        used = [
+            int(row[0][len(prefix) :])
+            for row in c.execute(
+                "SELECT dedupe_key FROM outbox WHERE hook = 'post-attention' AND object_id = ?"
+                " AND reason = ?",
+                (object_id, reason),
+            )
+            if row[0].startswith(prefix) and row[0][len(prefix) :].isdigit()
+        ]
+        return f"{prefix}{max(used) + 1 if used else 0}"
 
     def build(event_id: str) -> dict[str, Any]:
         payload = _envelope(conn, "post-attention", object_type, object_id, event_id)

@@ -52,24 +52,37 @@ _KILL_WAIT = 2.0  # how long to wait for the pipes after SIGKILL (a member may h
 HOOK_OUTPUT_CAP = 64 * 1024  # bytes kept per stream of a hook
 _SH = "/bin/sh"
 # The watchdog of an async hook: it runs the command in a group of its own and signals exactly that
-# group (the pid it started) when the timeout passes. It exits with the command's status.
+# group when the timeout passes. The leader is never reaped (``WNOWAIT``) until the group has been
+# stopped, so its pid, the group id, cannot be reused while a signal may still be sent. It lives
+# until the deadline even when the leader ended early (members that outlive it are stopped then),
+# always ends with SIGKILL to the group, and exits with the command's status (124 on a timeout).
 _HOOK_WATCHDOG = (
-    "import os, signal, subprocess, sys\n"
+    "import os, signal, subprocess, sys, time\n"
     "limit, cmd = float(sys.argv[1]), sys.argv[2]\n"
+    "deadline = time.monotonic() + limit\n"
     "p = subprocess.Popen(['/bin/sh', '-c', cmd], start_new_session=True)\n"
+    "def ended(until):\n"
+    "    while True:\n"
+    "        if os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None:\n"
+    "            return True\n"
+    "        if time.monotonic() >= until:\n"
+    "            return False\n"
+    "        time.sleep(0.02)\n"
+    "timed_out = not ended(deadline)\n"
+    "if timed_out:\n"
+    "    try:\n"
+    "        os.killpg(p.pid, signal.SIGTERM)\n"
+    "    except ProcessLookupError:\n"
+    "        pass\n"
+    "    ended(time.monotonic() + 2.0)\n"
+    "else:\n"
+    "    time.sleep(max(0.0, deadline - time.monotonic()))\n"
     "try:\n"
-    "    code = p.wait(timeout=limit)\n"
-    "except subprocess.TimeoutExpired:\n"
-    "    for sig, grace in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 2.0)):\n"
-    "        try:\n"
-    "            os.killpg(p.pid, sig)\n"
-    "        except ProcessLookupError:\n"
-    "            break\n"
-    "        try:\n"
-    "            p.wait(timeout=grace)\n"
-    "            break\n"
-    "        except subprocess.TimeoutExpired:\n"
-    "            pass\n"
+    "    os.killpg(p.pid, signal.SIGKILL)\n"
+    "except ProcessLookupError:\n"
+    "    pass\n"
+    "code = p.wait()\n"
+    "if timed_out:\n"
     "    code = 124\n"
     "sys.exit(code if code >= 0 else 128 - code)\n"
 )

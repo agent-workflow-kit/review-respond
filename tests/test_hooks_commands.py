@@ -288,6 +288,22 @@ def test_a_pre_push_veto_exits_11_and_leaves_the_record_pending(
     assert entry["result"]["status"] == "vetoed" and entry["decision_id"] == "gate:2"
 
 
+def test_a_veto_after_two_hooks_with_sixteen_ids_each_still_audits_and_exits_11(
+    world: World, capsys: pytest.CaptureFixture[str], seeded: Harness
+) -> None:
+    rid = armed(world, seeded)
+    ids_a = json.dumps({"decision_id": [f"a:{i}" for i in range(16)]})
+    ids_b = json.dumps({"decision_id": [f"b:{i}" for i in range(16)]})
+    first = hook(world, "one", f"echo '{ids_a}'")
+    second = hook(world, "two", f"echo '{ids_b}'; exit 1")
+    config = write_config(world, hooks={"pre-push": [{"cmd": first}, {"cmd": second}]})
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert (code, doc["error"]["code"]) == (11, "vetoed")
+    (entry,) = [a for a in audit_lines(world) if a["action"] == "confirm"]
+    assert entry["result"]["status"] == "vetoed"
+    assert len(entry["decision_id"]) == 16 and entry["decision_id"][0] == "a:0"
+
+
 def test_a_pre_push_escalation_exits_13_unless_overridden(
     world: World, capsys: pytest.CaptureFixture[str], seeded: Harness
 ) -> None:
