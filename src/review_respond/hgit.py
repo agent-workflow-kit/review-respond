@@ -32,10 +32,10 @@ What one call does:
   not valid UTF-8. A network command accepts only a short allowlist of config keys
   (:func:`network_config_problem`); anything else, such as ``url.*.insteadOf`` or a
   ``remote.<URL>.url``, is refused. The keys git writes for a partial clone
-  (``remote.<n>.promisor``, ``remote.<n>.partialclonefilter``, ``extensions.partialclone``), sparse checkout
-  (``core.sparsecheckout``), ``--mirror`` (``remote.<n>.mirror``) and ``remote.<n>.tagopt`` are
-  not on it, so such a checkout is refused for ``ls-remote`` and ``push`` (fail closed); the clean
-  throwaway must be a plain clone.
+  (``remote.<n>.promisor``, ``remote.<n>.partialclonefilter``, ``extensions.partialclone``),
+  sparse checkout (``core.sparsecheckout``), ``--mirror`` (``remote.<n>.mirror``) and
+  ``remote.<n>.tagopt`` are not on it, so such a checkout is refused for ``ls-remote`` and
+  ``push`` (fail closed); the clean throwaway must be a plain clone.
 - Output is capped through the gateway (``max_output``) and every call has a timeout; the
   gateway stops the whole process group on either.
 - The checkout must be a directory owned by the current user whose ``.git`` is a real directory (no
@@ -53,11 +53,11 @@ with the other flags and cannot be passed (5).
 Untrusted text never travels in argv or the environment: a commit message goes in a file named by
 ``-F``, a path list in a file named by ``--pathspec-from-file``; such a file is validated and then
 reopened by git by path, so the caller keeps it in a directory no other user can write. What does
-reach argv is checked: option tokens against the exact table, option values (a file value is a regular file owned by the
-current user, not a symlink and not under ``.git``), revisions (``HEAD`` with one ``~N``/``^N``
-suffix, or a full hex object id), ``config --get`` keys, paths (the artifact path rules, a count cap
-and a 64 KiB total cap), refs, URLs and the identity. The path list file is read and every entry
-checked the same way.
+reach argv is checked: option tokens against the exact table, option values (a file value is a
+regular file owned by the current user, not a symlink and not under ``.git``), revisions (``HEAD``
+with one ``~N``/``^N`` suffix, or a full hex object id), ``config --get`` keys, paths (the artifact
+path rules, a count cap and a 64 KiB total cap), refs, URLs and the identity. The path list file
+is read and every entry checked the same way.
 """
 
 from __future__ import annotations
