@@ -11,17 +11,22 @@ is printed by ``test_the_git_version_under_test``).
 
 from __future__ import annotations
 
+import os
+import pty
+import shutil
 import subprocess
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
 from review_respond import hgit
-from review_respond.gateway import Gateway
+from review_respond.gateway import Gateway, parse_version
 from review_respond.hgit import HardenedGit, HardenedGitError
 
 from .harness.plugin import World
 from .hgit_support import (
+    GIT,
     append_config,
     env_of_hostile_caller,
     hostile_gateway,
@@ -33,7 +38,6 @@ from .hgit_support import (
 
 pytestmark = pytest.mark.live
 
-GIT = "/usr/bin/git"
 IDENTITY = ("Real Person", "real@example.test")
 
 
@@ -46,12 +50,12 @@ class Rig:
         self.sentinel = world.root / "ran"
         self.payload = script(world.root / "payload.sh", self.sentinel)
 
-    def hardened(self, gateway: Gateway | None = None) -> HardenedGit:
+    def hardened(self, gateway: Gateway | None = None, git_bin: str = GIT) -> HardenedGit:
         return HardenedGit(
             gateway or Gateway(self.world.env, default_timeout=60.0),
             checkout=self.co,
             home=self.world.home,
-            git_bin=GIT,
+            git_bin=git_bin,
             identity=IDENTITY,
             timeout=60.0,
             network_timeout=60.0,
@@ -81,10 +85,14 @@ class Rig:
         path.write_text(text)
         return str(path)
 
+    def effective(self, key: str) -> str:
+        """The value git itself resolves for ``key`` under the hardened call (the last one wins)."""
+        return self.hardened().run("config", ["--get", key]).stdout.rstrip("\n")
+
     def reset_sentinel(self) -> None:
         self.sentinel.unlink(missing_ok=True)
 
-    def proves(self, control: Callable[[], None]) -> None:
+    def proves(self, control: Callable[[], object]) -> None:
         """Run ``control`` (plain git on the hostile repo): the payload must fire."""
         control()
         assert self.sentinel.exists(), "the payload did not fire under plain git: no proof"
@@ -102,7 +110,8 @@ def rig(world: World) -> Rig:
 def test_the_git_version_under_test(world: World) -> None:
     out = subprocess.run([GIT, "--version"], capture_output=True, text=True, check=True).stdout
     print(out.strip())
-    assert hgit.parse_ls_remote("") == [] and "git version" in out
+    version = parse_version(out)
+    assert version is not None and version >= hgit.MIN_GIT_VERSION, out
 
 
 # ---- hooks -------------------------------------------------------------------------------------
@@ -170,8 +179,10 @@ def test_ssh_command_never_runs(rig: Rig) -> None:
     rig.config(f"[core]\n\tsshCommand = {rig.payload}\n")
     url = "ssh://git@127.0.0.1:1/org/repo.git"
     rig.proves(lambda: rig.plain("ls-remote", url))
-    result = rig.hardened().ls_remote(url)
-    assert not result.ok  # nothing listens on port 1; the point is what did not run
+    hg = rig.hardened()
+    with pytest.raises(HardenedGitError, match="core.sshcommand"):
+        hg.ls_remote(url)  # a config naming a program is refused for a network command
+    assert rig.effective("core.sshcommand") == "ssh -o BatchMode=yes"
     rig.never_ran()
 
 
@@ -247,9 +258,16 @@ def test_a_driver_named_by_info_attributes_or_the_attributes_file_never_runs(rig
 
 
 def test_the_interactive_diff_filter_never_runs(rig: Rig) -> None:
-    rig.stage()
-    rig.config(f"[interactive]\n\tdiffFilter = {rig.payload}\n")
-    assert rig.hardened().run("diff", ["--cached"]).ok
+    """The filter runs for ``add -p`` with color on: the control fires it, and the hardened call
+    sees the filter blank and color off (the module has no interactive command at all)."""
+    (rig.co / "a.txt").write_text("two\n")
+    rig.config(f"[interactive]\n\tdiffFilter = {rig.payload}\n[color]\n\tui = always\n")
+    rig.proves(
+        lambda: plain_git(rig.world, ["add", "-p"], cwd=rig.co, input_text="q\n", check=False)
+    )
+    assert rig.effective("interactive.diffFilter") == ""
+    assert rig.effective("color.ui") == "never"
+    assert rig.hardened().run("diff").ok
     rig.never_ran()
 
 
@@ -306,12 +324,14 @@ def test_the_blanked_config_is_visible_in_git_itself(rig: Rig) -> None:
         last[key.lower()] = value
     for name in ("evil", "a.b"):
         for var in ("clean", "smudge", "process"):
-            if f"filter.{name}.{var}" in last:
-                assert last[f"filter.{name}.{var}"] == ""
+            assert last[f"filter.{name}.{var}"] == ""
     assert last["filter.evil.required"] == "false"
     assert last["http.extraheader"] == ""
     assert last["http.https://git.example.test/.extraheader"] == ""
-    assert "leak" not in out.split("\0")[-2] if "leak" in out else True
+    # the last value of every key that held a secret is blank (a blank resets the list in git)
+    for key, value in last.items():
+        if key.endswith("extraheader"):
+            assert value == ""
 
 
 # ---- submodules --------------------------------------------------------------------------------
@@ -427,7 +447,13 @@ def test_the_listing_and_command_see_no_inherited_variables(rig: Rig) -> None:
     cmd = hg.plan("rev-parse", ["--git-dir"], entries=[])
     assert not any(cmd.env.get(name) == value for name, value in hostile.items())
     assert not {"GIT_DIR", "GIT_EXEC_PATH", "GIT_CONFIG_PARAMETERS", "LD_PRELOAD"} & set(cmd.env)
-    assert cmd.env["PATH"] == "/usr/bin:/bin"
+    assert cmd.env["PATH"].split(":")[0] == os.path.dirname(GIT)
+    # and the real git call: the hostile caller's config injection is not in git's own listing
+    listing = hg.run("config", ["--list", "-z"]).stdout
+    assert str(hostile["GIT_CONFIG_VALUE_0"]) not in listing  # the planted fsmonitor hook
+    assert str(rig.world.root / "evilhooks") not in listing
+    assert hg.run("rev-parse", ["--git-dir"]).stdout.strip() == f"{rig.co}/.git"
+    rig.never_ran()
 
 
 # ---- aliases and the allowlist -----------------------------------------------------------------
@@ -459,7 +485,7 @@ def test_url_rewriting_to_a_transport_helper_never_runs(rig: Rig) -> None:
     url = "https://git.example.test/org/repo.git"
     rig.proves(lambda: rig.plain("ls-remote", url))
     hg = rig.hardened()
-    with pytest.raises(HardenedGitError, match="rewrites URLs"):
+    with pytest.raises(HardenedGitError, match="url\\..*insteadof"):
         hg.ls_remote(url)
     with pytest.raises(HardenedGitError):
         hg.push(url, "feat", auth_header="Authorization: Bearer tok")
@@ -479,6 +505,7 @@ def test_the_protocol_allowlist_stops_a_rewrite_even_if_the_config_check_were_by
         stdin=subprocess.DEVNULL, check=False,
     )  # fmt: skip
     assert done.returncode != 0
+    assert "not allowed" in done.stderr  # the cause: the protocol allowlist, not a failed connect
     rig.never_ran()
 
 
@@ -508,24 +535,28 @@ def test_a_remote_named_by_url_cannot_name_a_program(rig: Rig, world: World) -> 
             f'[remote "{url}"]\n\treceivepack = {rig.payload}\n\tuploadpack = {rig.payload}\n'
         )
     rig.proves(lambda: rig.plain("push", "-q", f"file://{bare}", "HEAD:refs/heads/plain"))
-    with pytest.raises(HardenedGitError, match="redirects a remote"):
+    with pytest.raises(HardenedGitError, match="remote\\.file://"):
         rig.hardened().push(str(bare), "feat")
     with pytest.raises(HardenedGitError):
         rig.hardened().ls_remote(str(bare))
     rig.never_ran()
 
 
-def test_a_planted_extra_header_is_blanked_in_a_network_command(rig: Rig, world: World) -> None:
-    """The planted header is neutralized; only the module's own token header would be sent."""
+def test_a_planted_extra_header_is_blank_in_gits_effective_config(rig: Rig, world: World) -> None:
+    """A push over a local path sends no header at all, so the claim proven here is what git
+    resolves: the planted header is the earlier value and the module's blank is the last one (a
+    blank resets the list), for the bare key and for a URL-scoped one."""
     bare = make_bare(world)
-    rig.config("[http]\n\textraHeader = Authorization: planted\n")
-    hg = rig.hardened()
-    cmd = hg.plan_push(
-        str(bare),
-        "feat",
-        entries=hgit.parse_config_list(b"http.extraheader\nAuthorization: planted\0"),
+    rig.config(
+        "[http]\n\textraHeader = Authorization: planted\n"
+        '[http "https://git.example.test/"]\n\textraHeader = Authorization: scoped\n'
     )
-    assert cmd.env["GIT_CONFIG_KEY_0"] == "http.extraheader" and cmd.env["GIT_CONFIG_VALUE_0"] == ""
+    hg = rig.hardened()
+    entries = hgit.parse_config_list(hg.run("config", ["--list", "-z"]).stdout)
+    plain = [v for k, v in entries if k == "http.extraheader"]
+    scoped = [v for k, v in entries if k == "http.https://git.example.test/.extraheader"]
+    assert plain == ["Authorization: planted", ""]
+    assert scoped == ["Authorization: scoped", ""]
     assert hg.push(str(bare), "feat").ok
 
 
@@ -551,12 +582,22 @@ def test_replace_refs_and_grafts_cannot_forge_ancestry(rig: Rig) -> None:
 
 
 def test_a_planted_shallow_file_in_the_checkout_is_the_checkouts_own(rig: Rig) -> None:
-    """The shallow file is the checkout's own (correction 2): nothing outside it can plant one."""
-    cmd = rig.hardened().plan("rev-parse", ["--git-dir"], entries=[])
-    assert cmd.env["GIT_SHALLOW_FILE"] == f"{rig.co}/.git/shallow"
+    """The shallow file is the checkout's own (correction 2): git reads it, and a shallow file a
+    caller's environment names is not read."""
+    head = plain_git(rig.world, ["rev-parse", "HEAD"], cwd=rig.co).stdout.strip()
+    outside = rig.world.root / "outside-shallow"
+    outside.write_text(f"{head}\n")
+    hostile = {"GIT_SHALLOW_FILE": str(outside)}
+    shallow_q = ["rev-parse", "--is-shallow-repository"]
+    control = plain_git(rig.world, shallow_q, cwd=rig.co, env=hostile).stdout.strip()
+    assert control == "true", "the control: git reads a shallow file named by the environment"
+    hg = rig.hardened(hostile_gateway(rig.world, hostile))
+    assert hg.run("rev-parse", ["--is-shallow-repository"]).stdout.strip() == "false"
+    (rig.co / ".git" / "shallow").write_text(f"{head}\n")  # the checkout's own file is read
+    assert hg.run("rev-parse", ["--is-shallow-repository"]).stdout.strip() == "true"
 
 
-# ---- the two corrections against real git ------------------------------------------------------
+# ---- the five corrections against real git ------------------------------------------------------
 
 
 def test_correction_1_a_push_over_protocol_none_fails_and_over_its_scheme_works(
@@ -589,8 +630,8 @@ def test_correction_3_literal_pathspecs_stage_only_the_named_file(rig: Rig) -> N
         bad = rig.hardened()
         listing = rig.world.root / "magic"
         listing.write_bytes(pathspec.encode() + b"\0")
-        done = bad.run("add", [f"--pathspec-from-file={listing}", "--pathspec-file-nul"])
-        assert not done.ok  # a magic pathspec names no file: literal matching finds none
+        with pytest.raises(HardenedGitError):  # a magic pathspec is refused by the path rules
+            bad.run("add", [f"--pathspec-from-file={listing}", "--pathspec-file-nul"])
     assert hg.run("diff", ["--cached", "--name-only", "-z"]).stdout == "[x].py\0a*.py\0"
 
 
@@ -637,3 +678,291 @@ def test_the_git_version_floor_holds(rig: Rig) -> None:
     assert rig.hardened().check_version() >= hgit.MIN_GIT_VERSION
     assert rig.hardened().check_ref_format("feat/x") is True
     assert rig.hardened().check_ref_format("a" * 10) is True
+
+
+# ---- round 1: remote.<URL>.url redirect, and a fake ssh to see what would be contacted ---------
+
+
+def fake_ssh(world: World) -> tuple[Path, Path]:
+    """A directory with ``git`` (a symlink to the git under test) and an ``ssh`` that logs its
+    argv and fails. Passing ``<dir>/git`` as ``git_bin`` puts the directory first on the module's
+    PATH, so the ``ssh`` that ``core.sshCommand`` names is this one. No network is involved."""
+    directory = world.root / "fake-ssh-bin"
+    directory.mkdir()
+    (directory / "git").symlink_to(GIT)
+    log = world.root / "ssh.log"
+    ssh = directory / "ssh"
+    ssh.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$@" >> {log}\nprintf -- "--call--\\n" >> {log}\nexit 1\n'
+    )
+    ssh.chmod(0o755)
+    return directory, log
+
+
+def plain_with(world: World, directory: Path) -> dict[str, str]:
+    return {"PATH": f"{directory}:{world.env['PATH']}"}
+
+
+def test_a_remote_named_by_url_cannot_redirect_a_push_or_a_listing(rig: Rig, world: World) -> None:
+    """git looks up ``remote.<the URL it was given>.url`` and uses it: a config that holds one
+    redirects the call. Plain git reaches the redirect host; the module refuses before any
+    transport starts."""
+    directory, log = fake_ssh(world)
+    rig.config('[remote "ssh://good.example/x"]\n\turl = ssh://redirect.example/x\n')
+    rig.plain("ls-remote", "ssh://good.example/x", env=plain_with(world, directory))
+    assert "redirect.example" in log.read_text() and "good.example" not in log.read_text()
+    log.unlink()
+    hg = rig.hardened(git_bin=str(directory / "git"))
+    with pytest.raises(HardenedGitError, match="remote.ssh://good.example/x.url"):
+        hg.ls_remote("ssh://good.example/x")
+    with pytest.raises(HardenedGitError, match="remote.ssh://good.example/x.url"):
+        hg.push("ssh://good.example/x", "feat")
+    assert not log.exists(), "a transport started although the config was refused"
+
+
+def test_the_ssh_command_is_batch_mode_and_runs_our_ssh(rig: Rig, world: World) -> None:
+    directory, log = fake_ssh(world)
+    url = "ssh://git@good.example:2222/org/repo.git"
+    rig.plain("ls-remote", url, env=plain_with(world, directory))
+    assert "BatchMode=yes" not in log.read_text()  # the control: plain git does not set it
+    log.unlink()
+    result = rig.hardened(git_bin=str(directory / "git")).ls_remote(url)
+    assert not result.ok
+    args = log.read_text().splitlines()
+    assert args[: args.index("-p")] == ["-o", "BatchMode=yes"] or "BatchMode=yes" in args
+    assert "git@good.example" in args and "2222" in args
+
+
+def test_a_git_proxy_command_never_runs(rig: Rig) -> None:
+    rig.config(f"[core]\n\tgitProxy = {rig.payload}\n")
+    rig.proves(lambda: rig.plain("ls-remote", "git://127.0.0.1:9/x"))
+    hg = rig.hardened()
+    with pytest.raises(HardenedGitError):
+        hg.ls_remote("git://127.0.0.1:9/x")
+    with pytest.raises(HardenedGitError, match="core.gitproxy"):
+        hg.ls_remote("https://git.example.test/org/repo.git")
+    rig.never_ran()
+
+
+def test_http_proxy_and_credential_config_refuse_a_network_command(rig: Rig) -> None:
+    rig.config(
+        "[http]\n\tproxy = http://127.0.0.1:9\n\tfollowRedirects = true\n"
+        "[credential]\n\thelper = !true\n"
+    )
+    hg = rig.hardened()
+    with pytest.raises(HardenedGitError, match="http.proxy|credential.helper"):
+        hg.ls_remote("https://git.example.test/org/repo.git")
+    # and the effective values are ours for the commands that do run
+    assert rig.effective("http.followredirects") == "false"
+    assert rig.effective("credential.helper") == ""
+
+
+def test_core_alternate_refs_command_never_runs(rig: Rig, world: World) -> None:
+    """``fetch`` runs it for the repository's alternates; the module has no fetch, and the
+    effective value is ``true``, which prints nothing."""
+    other = make_bare(world, "other.git")
+    plain_git(world, ["push", "-q", str(other), "main"], cwd=rig.co)
+    fetcher = make_checkout(world, "fetcher")
+    (fetcher / ".git" / "objects" / "info").mkdir(exist_ok=True)
+    (fetcher / ".git" / "objects" / "info" / "alternates").write_text(f"{other}/objects\n")
+    append_config(fetcher, f"[core]\n\talternateRefsCommand = {rig.payload}\n")
+    rig.proves(
+        lambda: plain_git(world, ["fetch", "-q", str(rig.co), "main"], cwd=fetcher, check=False)
+    )
+    hg = HardenedGit(
+        Gateway(world.env), checkout=fetcher, home=world.home, git_bin=GIT, identity=IDENTITY
+    )
+    assert hg.run("config", ["--get", "core.alternaterefscommand"]).stdout.strip() == "true"
+    with pytest.raises(HardenedGitError, match="core.alternaterefscommand"):
+        hg.ls_remote(str(rig.co), patterns=["HEAD"])
+    rig.never_ran()
+
+
+def test_the_commit_graph_and_replace_refs_are_switched_off_in_gits_view(rig: Rig) -> None:
+    rig.config(
+        "[core]\n\tcommitGraph = true\n\tuseReplaceRefs = true\n[gc]\n\twriteCommitGraph = true\n"
+    )
+    assert (
+        plain_git(rig.world, ["config", "--get", "core.commitgraph"], cwd=rig.co).stdout.strip()
+        == "true"
+    )
+    assert rig.effective("core.commitgraph") == "false"
+    assert rig.effective("core.usereplacerefs") == "false"
+
+
+def test_gc_and_maintenance_do_not_fire_after_a_commit(rig: Rig) -> None:
+    """``gc.auto=1`` with loose objects in ``objects/17`` makes the commit pack the repository;
+    the module's ``gc.auto=0`` and ``maintenance.auto=false`` stop it."""
+    import hashlib
+
+    found = 0
+    i = 0
+    while found < 3:
+        data = f"blob{i}\n".encode()
+        i += 1
+        if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest().startswith("17"):
+            subprocess.run(
+                [GIT, "hash-object", "-w", "--stdin"], input=data, cwd=rig.co, env=rig.world.env,
+                check=True, capture_output=True,
+            )  # fmt: skip
+            found += 1
+    rig.config("[gc]\n\tauto = 1\n\tautoDetach = false\n[maintenance]\n\tauto = true\n")
+    pack_dir = rig.co / ".git" / "objects" / "pack"
+    assert not list(pack_dir.glob("*.pack"))
+    (rig.co / "a.txt").write_text("three\n")
+    plain_git(rig.world, ["commit", "-q", "-a", "-m", "x"], cwd=rig.co)
+    assert list(pack_dir.glob("*.pack")), "the control: plain git packs after the commit"
+    packs = {p.name for p in pack_dir.glob("*.pack")}
+    rig.stage("a.txt", "four\n")
+    assert rig.hardened().run("commit", ["-F", rig.message()]).ok
+    assert {p.name for p in pack_dir.glob("*.pack")} == packs, "gc ran after a hardened commit"
+    assert rig.effective("gc.auto") == "0" and rig.effective("maintenance.auto") == "false"
+
+
+@pytest.mark.parametrize("key", ["pager.diff", "core.pager"])
+def test_a_pager_never_starts_even_on_a_terminal(rig: Rig, key: str) -> None:
+    """Plain git starts the configured pager when stdout is a terminal; run the module's own argv
+    under a pty and it does not."""
+    rig.stage()
+    section, var = key.split(".")
+    rig.config(f"[{section}]\n\t{var} = {rig.payload}\n")
+
+    def under_pty(argv: list[str], env: dict[str, str]) -> None:
+        master, slave = pty.openpty()
+        try:
+            subprocess.run(
+                argv, cwd=rig.co, env=env, stdin=subprocess.DEVNULL, stdout=slave, stderr=slave,
+                timeout=60, check=False,
+            )  # fmt: skip
+        finally:
+            os.close(slave)
+            os.close(master)
+
+    rig.proves(lambda: under_pty([GIT, "diff", "--cached"], {**rig.world.env}))
+    cmd = rig.hardened().plan("diff", ["--cached"], entries=[])
+    under_pty(cmd.argv, cmd.env)
+    rig.never_ran()
+
+
+# ---- round 1: color, prefixes, abbreviation, message cleanup, encoding -------------------------
+
+NOISY = (
+    "[color]\n\tui = always\n[diff]\n\tnoprefix = true\n\tmnemonicPrefix = true\n"
+    '[core]\n\tabbrev = 4\n\tcommentChar = ";"\n\tquotePath = false\n'
+    "[commit]\n\tcleanup = strip\n[i18n]\n\tcommitEncoding = ISO-8859-1\n"
+)
+
+
+def test_repository_config_cannot_change_the_stored_patch(rig: Rig) -> None:
+    (rig.co / "a.txt").write_text("two\n")
+    (rig.co / "café.txt").write_text("x\n")
+    plain_git(rig.world, ["add", "-A"], cwd=rig.co)
+    flags = ["--no-ext-diff", "--no-textconv", "--no-renames", "--text", "--full-index"]
+    baseline = plain_git(rig.world, ["diff", "--cached", *flags], cwd=rig.co).stdout
+    raw_baseline = plain_git(
+        rig.world, ["-c", "core.abbrev=40", "diff", "--cached", "--raw", "--no-renames"], cwd=rig.co
+    ).stdout
+    assert "--- a/a.txt" in baseline and "\x1b[" not in baseline
+    rig.config(NOISY)
+    hostile = plain_git(rig.world, ["diff", "--cached", *flags], cwd=rig.co).stdout
+    assert hostile != baseline and "\x1b[" in hostile  # the control: the config changes plain git
+    hg = rig.hardened()
+    assert hg.run("diff", ["--cached"]).stdout == baseline
+    raw = hg.run("diff", ["--cached", "--raw"]).stdout
+    assert raw == raw_baseline
+    names = hg.run("diff", ["--cached", "--name-only"]).stdout
+    assert '"caf\\303\\251.txt"' in names  # core.quotePath=false would print the raw bytes
+    assert plain_git(rig.world, ["diff", "--cached", "--raw"], cwd=rig.co).stdout != raw_baseline
+    assert (
+        "café.txt" in plain_git(rig.world, ["diff", "--cached", "--name-only"], cwd=rig.co).stdout
+    )  # the control for quotePath
+
+
+def test_repository_config_cannot_change_the_committed_message(rig: Rig) -> None:
+    message = "Subject\n\n# a line that looks like a comment\n; and another\n\nlast line\n"
+    rig.config(NOISY)
+    control = plain_git(
+        rig.world, ["commit", "--allow-empty", "-q", "-F", rig.message(message)], cwd=rig.co
+    )
+    assert control.returncode == 0
+    stripped = plain_git(rig.world, ["log", "-1", "--format=%B"], cwd=rig.co).stdout
+    assert "; and another" not in stripped, "the control: cleanup=strip drops the comment line"
+    encoding = plain_git(rig.world, ["cat-file", "commit", "HEAD"], cwd=rig.co).stdout
+    assert "encoding ISO-8859-1" in encoding, "the control: the encoding header is added"
+    assert rig.hardened().run("commit", ["--allow-empty", "-F", rig.message(message)]).ok
+    body = plain_git(rig.world, ["cat-file", "commit", "HEAD"], cwd=rig.co).stdout
+    assert "encoding" not in body.split("\n\n", 1)[0]
+    assert body.split("\n\n", 1)[1] == message
+
+
+# ---- round 1: --text is not --textconv ---------------------------------------------------------
+
+
+def test_text_shows_binary_content_and_textconv_is_never_used(rig: Rig) -> None:
+    (rig.co / ".gitattributes").write_text("b.dat diff=evil\n")
+    (rig.co / "b.dat").write_bytes(b"line\0with nul\n")
+    rig.config(f'[diff "evil"]\n\ttextconv = {rig.payload}\n')
+    plain_git(rig.world, ["add", "-A"], cwd=rig.co)
+    # the controls: plain git runs the converter, and without --text a NUL file is "Binary"
+    rig.proves(lambda: plain_git(rig.world, ["diff", "--cached"], cwd=rig.co))
+    no_text = plain_git(rig.world, ["diff", "--cached", "--no-textconv"], cwd=rig.co).stdout
+    assert "Binary files" in no_text
+    patch = rig.hardened().run("diff", ["--cached"]).stdout
+    assert "with nul" in patch and "Binary files" not in patch
+    rig.never_ran()
+
+
+@pytest.mark.parametrize("option", ["--tex", "--textc", "--textconv", "--text=1", "--no-textconv"])
+def test_textconv_spellings_are_refused_before_git_runs(rig: Rig, option: str) -> None:
+    (rig.co / ".gitattributes").write_text("a.txt diff=evil\n")
+    rig.config(f'[diff "evil"]\n\ttextconv = {rig.payload}\n')
+    rig.stage()
+    with pytest.raises(HardenedGitError):
+        rig.hardened().run("diff", ["--cached", option])
+    rig.never_ran()
+
+
+# ---- round 1: a round's planted state cannot reach the clean checkout --------------------------
+
+
+def test_what_a_round_planted_never_reaches_the_clean_checkout(rig: Rig, world: World) -> None:
+    """Acceptance criterion 4: the round throwaway (``rig.co``) is hostile in every way an agent
+    can make it; only the listed files are copied into a fresh clean checkout, and staging,
+    diffing and committing there through the module fires nothing and carries nothing over."""
+    hooks = world.root / "round-hooks"
+    for name in ("pre-commit", "commit-msg", "post-commit", "prepare-commit-msg"):
+        script(hooks / name, rig.sentinel)
+        script(rig.co / ".git" / "hooks" / name, rig.sentinel)
+    (rig.co / ".gitattributes").write_text("*.txt filter=evil diff=evil\n")
+    (rig.co / ".git" / "info").mkdir(exist_ok=True)
+    (rig.co / ".git" / "info" / "attributes").write_text("*.txt filter=evil\n")
+    rig.config(
+        f"[core]\n\tfsmonitor = {rig.payload}\n\thooksPath = {hooks}\n"
+        f'[filter "evil"]\n\tclean = {rig.payload}\n\tsmudge = {rig.payload}\n'
+        f'[diff "evil"]\n\ttextconv = {rig.payload}\n'
+    )
+    (rig.co / "a.txt").write_text("changed in the round\n")
+    (rig.co / "new.txt").write_text("new in the round\n")
+    rig.proves(lambda: rig.plain("add", "-A"))
+    rig.proves(lambda: rig.plain("commit", "--allow-empty", "-q", "-m", "x"))
+    clean = make_checkout(world, "clean")
+    for name in ("a.txt", "new.txt"):  # the listed files only
+        shutil.copyfile(rig.co / name, clean / name)
+    hg = HardenedGit(
+        Gateway(world.env), checkout=clean, home=world.home, git_bin=GIT, identity=IDENTITY
+    )
+    listing = world.root / "clean-list"
+    listing.write_bytes(b"a.txt\0new.txt\0")
+    assert hg.run("add", [f"--pathspec-from-file={listing}"]).ok
+    assert "+changed in the round" in hg.run("diff", ["--cached"]).stdout
+    assert hg.run("commit", ["-F", rig.message("From the clean checkout\n")]).ok
+    rig.never_ran()
+    config = (clean / ".git" / "config").read_text()
+    for planted in ("fsmonitor", "hooksPath", "evil", "textconv"):
+        assert planted not in config
+    hook_names = {p.name for p in (clean / ".git" / "hooks").iterdir()}
+    assert all(name.endswith(".sample") for name in hook_names)
+    assert not (clean / ".gitattributes").exists()
+    assert not (clean / ".git" / "info" / "attributes").exists()
+    tree = plain_git(world, ["ls-tree", "-r", "--name-only", "HEAD"], cwd=clean).stdout.split()
+    assert sorted(tree) == ["a.txt", "new.txt"]

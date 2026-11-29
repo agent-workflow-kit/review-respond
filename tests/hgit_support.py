@@ -8,14 +8,28 @@ the same payload fires without the hardened module.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+
+import pytest
 
 from review_respond.gateway import Gateway
 
 from .harness.plugin import World
 
+
+def resolve_git() -> str:
+    """The git binary under test: ``HGIT_TEST_GIT`` (to run the floor or another version), else the
+    first ``git`` on the PATH of the test process. The module is skipped when there is none."""
+    found = os.environ.get("HGIT_TEST_GIT") or shutil.which("git")
+    if not found:
+        pytest.skip("no git binary (set HGIT_TEST_GIT)", allow_module_level=True)
+    return os.path.abspath(found)
+
+
+GIT = resolve_git()
 IDENT = ("-c", "user.name=Test User", "-c", "user.email=test@example.test")
 
 
@@ -26,17 +40,19 @@ def plain_git(
     cwd: Path,
     env: Mapping[str, str] | None = None,
     check: bool = True,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Un-hardened git with the world's scrubbed environment (the control of a hostile test)."""
     child = {**world.env, **(env or {})}
     done = subprocess.run(
-        ["/usr/bin/git", *IDENT, *args],
+        [GIT, *IDENT, *args],
         cwd=cwd,
         env=child,
         capture_output=True,
         text=True,
         timeout=60,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if input_text is None else None,
+        input=input_text,
         check=False,
     )
     if check and done.returncode != 0:

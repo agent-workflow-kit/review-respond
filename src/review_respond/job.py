@@ -464,6 +464,9 @@ class Job:
         return 0
 
     def _ref_ok(self, ref: str) -> bool:
+        # todo(#23): also refuse a head ref the hardened-git module refuses (hgit.valid_branch_name,
+        # narrower than git's rules, e.g. ``feat/a+b``) and name it in ``details.reason``;
+        # otherwise the push fails late, after the agent work (interface.md, the ``_job`` steps).
         if (
             not ref
             or len(ref) > 1024
