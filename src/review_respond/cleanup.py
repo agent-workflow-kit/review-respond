@@ -14,10 +14,10 @@ command that made it (``_job``) and in every ``check``, until it has succeeded.
   confirms the record is ours: ``object_type`` throwaway, ``id`` as asked, labels ``app``, ``role``
   and ``round`` of that round. Any other record is ``skipped`` for good with the warning
   ``unknown_throwaway``. A round stays ``pending`` while its record is ``pending``, ``pushing`` or
-  ``pushed``, so a terminal round implies a terminal record (one transaction, ``end_record``,
-  TODO(#31)); the selection also checks the ``records`` table, so an open record never loses its
-  round throwaway whatever the round's state says. ``wtctl`` refuses a throwaway something still
-  uses (exit 20 ``in_use``): that is
+  ``pushed``, so a terminal round implies a terminal record (one transaction,
+  ``recordend.end_record``); the selection also checks the ``records`` table, so an open record
+  never loses its round throwaway whatever the round's state says. ``wtctl`` refuses a
+  throwaway something still uses (exit 20 ``in_use``): that is
   retried every pass and never an error; ``throwaway_stuck`` is logged once after ``STUCK_AFTER``
   passes without success, and the retries go on. Exit 0 and exit 10 (``not_found``) both mean it
   is gone.
@@ -38,7 +38,7 @@ Seams owned by later issues:
   and no record of the round is ``pushing`` (a clean checkout is removed in ``pending`` or
   ``pushed``, never while the push is in doubt). TODO(#32): the clean checkout of confirm time is
   named by ``clean_throwaway_id`` on the record and recorded here like the one of record time.
-- TODO(#31): ``end_record`` calls ``Cleanup.run_pr`` after the transaction that ends a record.
+- ``recordend.end_record`` calls ``Cleanup.run_pr`` after the transaction that ends a record.
 - TODO(#39): ``prune`` removes unknown-labelled throwaways older than a day and deletes the
   ``throwaway_cleanups`` rows with their rounds (the foreign key cascades).
 """

@@ -138,6 +138,51 @@ def test_reject_ends_the_record_and_the_round_and_leaves_the_comments_handled(
     assert [(e["from"], e["to"]) for e in moves] == [("pending", "rejected")]
 
 
+def test_reject_runs_the_cleanup_for_its_pr_once_through_end_record(
+    world: World,
+    capsys: pytest.CaptureFixture[str],
+    config: Path,
+    seeded: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rid = seed(world, seeded)
+    calls: list[tuple[str, str]] = []
+
+    def run_pr(self: Any, lease: Any, pr: str) -> None:
+        calls.append((pr, rec(seeded, rid).state))
+
+    monkeypatch.setattr(recordcmd.Cleanup, "run_pr", run_pr)
+    assert run(capsys, "reject", rid, config=config)[0] == 0
+    assert calls == [(PR7, "rejected")]  # after the end committed
+    events = [(e["event"], e.get("to")) for e in log_lines(world)]
+    assert ("pending_state", "rejected") in events and ("round_state", "rejected") in events
+
+
+def test_reject_redo_that_stops_after_the_end_is_redone_once_by_the_next_call(
+    world: World,
+    capsys: pytest.CaptureFixture[str],
+    config: Path,
+    seeded: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rid = seed(world, seeded)
+    with monkeypatch.context() as patch:
+
+        def boom(*_a: Any, **_k: Any) -> None:
+            raise RuntimeError("crash between the two transactions")
+
+        patch.setattr(recordcmd.HandledSet, "redo", boom)
+        assert run(capsys, "reject", rid, "--redo", config=config)[0] != 0
+    got = rec(seeded, rid)
+    assert got.state == "rejected" and got.redone_at is None  # the end is one transaction
+    assert sql(world, "SELECT state FROM rounds WHERE pr = ?", PR7) == [("rejected",)]
+    assert comment_states(world)[C1] == "handled"
+    code, doc, _ = run(capsys, "reject", rid, "--redo", config=config)
+    assert code == 0 and doc["comments_unhandled"] == 2 and doc["noop"] is False
+    assert rec(seeded, rid).redone_at is not None
+    assert run(capsys, "reject", rid, "--redo", config=config)[1]["noop"] is True
+
+
 def test_reject_redo_makes_the_rounds_comments_unhandled_except_resolved_ones(
     world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
 ) -> None:

@@ -22,9 +22,10 @@ Seams owned by later issues:
 - TODO(#24): job placement, the queued reconcile (``reconcile_lost`` is its write) and the
   finalizer (``finish_run`` is its write); ``show``'s ``finalize`` member stays null until then.
 - ``to_pending(extra=...)`` runs the pending record's insert (``pending.insert_record``) in the
-  transaction; ``settle_pending`` is called inside the record's transaction (TODO(#31):
-  ``end_record``); ``round_facts.record_open`` reads the records table and also counts a round
-  that is ``pending`` (a round stays pending while its record is pending, pushing or pushed).
+  transaction; ``settle_pending`` is called inside the record's transaction
+  (``recordend.end_record``); ``round_facts.record_open`` reads the records table and also
+  counts a round that is ``pending`` (a round stays pending while its record is pending, pushing
+  or pushed).
 - TODO(#37): ``post-pending`` and ``post-attention`` (``escalated``, ``failed``, ``job_lost``,
   the third ``read_failed``) are queued by the ``extra`` step of the ending transition
   (``to_escalated``, ``to_failed``, ``to_canceled``, ``finish_run``, ``reconcile_lost``,
@@ -817,7 +818,7 @@ class Rounds:
     def settle_pending(self, conn: sqlite3.Connection, round_id: str, to: str) -> bool:
         """``settle_pending`` with the lease's clock; it logs the ``round_state`` event when it
         changed the round (the caller's transaction is the one that commits it).
-        The caller (``end_record``, TODO(#31)) ends the record and settles the round in one
+        The caller (``recordend.end_record``) ends the record and settles the round in one
         transaction."""
         if not settle_pending(conn, round_id, to, now=self._now()):
             return False
@@ -833,7 +834,7 @@ def settle_pending(conn: sqlite3.Connection, round_id: str, to: str, *, now: flo
     gives its clock's ``now``; ``Rounds.settle_pending`` does both). False when the round is not
     pending (nothing is written).
     A round stays ``pending`` while its record is pending, pushing or pushed, so the record's end
-    and this settle are one transaction (TODO(#31): ``end_record``); ``cleanup.py`` also checks
+    and this settle are one transaction (``recordend.end_record``); ``cleanup.py`` also checks
     the records table before it removes anything.
     """
     if to not in SETTLED_BY_RECORD:
