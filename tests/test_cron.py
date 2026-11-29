@@ -39,9 +39,12 @@ def rig(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
         path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
     real = os.path.isdir
+    real_mode = cron._mode
     monkeypatch.setattr(
         cron, "_isdir", lambda p: p in ("/usr/local/bin", "/usr/bin", "/bin") or real(p)
     )
+    # Never look at the real mode of a real system directory (a CI runner's may be 0o777).
+    monkeypatch.setattr(cron, "_mode", lambda p: 0o40755 if p in cron.SYSTEM_DIRS else real_mode(p))
 
 
 def run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, dict[str, Any], str, str]:
@@ -254,6 +257,18 @@ def test_a_world_writable_path_directory_is_refused(
     assert code == 2 and doc["error"]["code"] == "usage"
     assert doc["error"]["details"] == {"kind": "unsafe_value"}
     assert str(other) not in doc["error"]["message"]
+    assert tab.writes() == []
+
+
+def test_a_world_writable_system_directory_is_refused(
+    world: World,
+    tab: FakeCrontab,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cron, "_mode", lambda p: 0o40777 if p == "/usr/local/bin" else 0o40755)
+    code, doc, _, _ = run(capsys, "install")
+    assert code == 2 and doc["error"]["details"] == {"kind": "unsafe_value"}
     assert tab.writes() == []
 
 

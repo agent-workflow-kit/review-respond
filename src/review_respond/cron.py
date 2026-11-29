@@ -69,6 +69,11 @@ _SOURCES: Final = re.compile(r"(?:\S+ ){5}\. '([^']*)' && ")
 _isdir = os.path.isdir  # seam: tests patch this name, not the shared `os.path` module
 
 
+def _mode(path: str) -> int:
+    """The st_mode of a PATH directory; the seam that keeps tests off the real system dirs."""
+    return os.stat(path).st_mode
+
+
 class UnsafeValueError(Exception):
     """A value that cannot be written into the block; the message never holds the value."""
 
@@ -183,7 +188,7 @@ def _refuse_world_writable(path: str) -> None:
     """Anyone could plant a program in a world-writable directory that cron then trusts. Group
     write stays allowed (Homebrew)."""
     try:
-        mode = os.stat(path).st_mode
+        mode = _mode(path)
     except OSError:
         return
     if mode & 0o002:
