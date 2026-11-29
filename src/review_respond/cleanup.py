@@ -24,7 +24,7 @@ command that made it (``_job``) and in every ``check``, until it has succeeded.
 
 ``Cleanup.run_global`` runs under the pass lease: it lists the throwaways labeled
 ``app=review-respond`` and warns ``unknown_throwaway`` for those whose ``round=`` this database
-does not know (it never removes them; ``prune`` does, TODO(#39)), and it sweeps the temp files
+does not know (it never removes them, and ``prune`` skips them too), and it sweeps the temp files
 (prompt, profile, detached job output) of rounds that are terminal or unknown, which a killed job
 leaves behind. The list is only asked once the database has recorded a throwaway.
 
@@ -39,7 +39,8 @@ Seams owned by later issues:
   ``pushed``, never while the push is in doubt). TODO(#32): the clean checkout of confirm time is
   named by ``clean_throwaway_id`` on the record and recorded here like the one of record time.
 - ``recordend.end_record`` calls ``Cleanup.run_pr`` after the transaction that ends a record.
-- TODO(#39): ``prune`` removes unknown-labelled throwaways older than a day and deletes the
+- ``prune`` (``prune.py``) removes old throwaways whose labels name terminal records, including
+  the throwaway of a terminal round that never recorded it, and deletes the
   ``throwaway_cleanups`` rows with their rounds (the foreign key cascades).
 """
 
@@ -459,9 +460,8 @@ class Cleanup:
                 and _ROUND_RE.fullmatch(rid) is not None
                 and conn.execute("SELECT 1 FROM rounds WHERE id = ?", (rid,)).fetchone() is not None
             )
-            # TODO(#39): prune must also remove throwaways labelled with a terminal round whose
-            # throwaway_id is NULL (a job killed between ``wtctl create`` and
-            # ``record_throwaway``): they count as known here, so they are never warned or removed.
+            # a throwaway labelled with a terminal round that never recorded it (a job killed
+            # between ``wtctl create`` and recording it) counts as known here; ``prune`` removes it
             if known:
                 continue
             report.unknown.append(wt)
