@@ -12,8 +12,8 @@ Version 0.x, in progress. Detection, rounds and the session safety settings work
 
 - Finds your open PRs on the hosts you configure and reads their comments through forgectl. Only comments from reviewers you list or from accounts with write access start work; your own comments, bots and everyone else's are recorded and never shown to the agent. Review bodies are not read in 0.x (a review's inline comments are), and a PR whose head lives in a fork gets no round of any kind.
 - Waits for a short quiet period, then runs one round per PR: it creates a throwaway checkout at the PR head and forks the PR's agent session into it, with the eligible comments as fenced data. The fork cannot stage, commit, push or reach the network.
-- The fork edits files and reports replies, the files it changed or deleted and a proposed commit message. The output becomes a pending confirmation with the diff computed in a clean checkout; you list it with `pending` and read it with `show`. `confirm` is planned.
-- `confirm` (planned) acts only on what you saw: it rebuilds the clean checkout, refuses if the diff changed or the content hash you saw differs, commits with your identity through hardened git, pushes fast-forward only to the PR head ref and then posts the replies through pr-comment.
+- The fork edits files and reports replies, the files it changed or deleted and a proposed commit message. The output becomes a pending confirmation with the diff computed in a clean checkout; you list it with `pending` and read it with `show`. `confirm` runs its checks; its commit, push and replies are planned.
+- `confirm` (checks implemented; commit, push and replies planned) acts only on what you saw: it rebuilds the clean checkout, refuses if the diff changed or the content hash you saw differs, commits with your identity through hardened git, pushes fast-forward only to the PR head ref and then posts the replies through pr-comment.
 - Every reply and push needs your `confirm`. Automatic replies and pushes are planned for a later version (1.x); in 0.x review-respond never pushes or posts without you.
 
 ## Dependencies
@@ -93,13 +93,13 @@ Per the interface, a finished round becomes a pending confirmation that you revi
 ```text
 review-respond pending
 review-respond show <pending id>
-review-respond confirm <id> [--expect SHA]   # planned (alias: approve)
+review-respond confirm <id> [--expect SHA]   (alias: approve)
 review-respond edit <id> [--reply COMMENT_ID --body-file F] [--message-file F]
 review-respond drop-reply <id> <comment_id>
 review-respond reject <id> [--redo]
 ```
 
-You read the diff, the commit message and each reply (shown sanitized and marked agent-written), optionally edit or drop replies, then `confirm`. In this version a round that ends successfully becomes a pending record you can list (`pending`) and read (`show`); none of the commands marked planned exist yet (see the [open issues](https://github.com/agent-workflow-kit/review-respond/issues)), so nothing is committed, pushed or posted. You can already `edit` a reply or the commit message, `drop-reply` and `reject` (`--redo` makes the comments unhandled again for one more round); `edit` and `drop-reply` need a human actor (exit 13 otherwise). Once `confirm` lands it needs a human actor (a terminal, or `--yes --actor human:<user>`) and exits 13 otherwise.
+You read the diff, the commit message and each reply (shown sanitized and marked agent-written), optionally edit or drop replies, then `confirm`. In this version a round that ends successfully becomes a pending record you can list (`pending`) and read (`show`); `confirm` runs its checks (preconditions, live reads, the clean checkout and the recomputed diff) and then stops before the commit, which is not implemented yet (see the [open issues](https://github.com/agent-workflow-kit/review-respond/issues)), so nothing is committed, pushed or posted. You can already `edit` a reply or the commit message, `drop-reply` and `reject` (`--redo` makes the comments unhandled again for one more round); `edit` and `drop-reply` need a human actor (exit 13 otherwise). `confirm` needs a human actor (a terminal, or `--yes --actor human:<user>`) and exits 13 otherwise; `confirm --dry-run` runs the preconditions and the live reads and prints the plan.
 
 ## Commands
 
@@ -116,6 +116,7 @@ review-respond pending
 review-respond reject <id> [--redo]
 review-respond edit <id> [--reply COMMENT_ID --body-file F] [--message-file F]
 review-respond drop-reply <id> <comment_id>
+review-respond confirm <id> [--allow-sensitive] [--expect SHA] [--override-escalation]  (alias: approve; runs the checks of its steps 1 to 5, then stops with exit 1 `internal`: the commit, the push and the replies are not implemented yet)
 review-respond stop <round>
 review-respond cron install|uninstall
 review-respond export [--since T]
@@ -123,15 +124,9 @@ review-respond prune [--older-than D] [--dry-run]
 review-respond validate
 ```
 
-Planned, not yet implemented (each exits 1 `internal` with a clear message today):
-
-```text
-review-respond confirm <id> [--allow-sensitive] [--expect SHA] [--override-escalation]  (alias: approve)
-```
-
 `export` prints the records of `log.jsonl` and `audit.jsonl` as JSON lines (`--since` takes an RFC 3339 time with an offset or a duration). `prune` removes finished records, old rounds of closed PRs, their stored files and old throwaways, never a live round, a pending confirmation or either log file; `prune --dry-run` lists what it would remove. Like every command except `validate`, `export` exits 2 `config_invalid` with an invalid config: run `validate` and edit the file.
 
-`check`, `respond`, `stop`, `prune` and `cron` take `--dry-run`: no sibling write is made and no host is contacted (version probes and the crontab read still run). `validate` takes no config-loading shortcut: it loads the config itself and reports a bad one as a failed check.
+`check`, `respond`, `stop`, `prune` and `cron` take `--dry-run`: no sibling write is made and no host is contacted (version probes and the crontab read still run). `confirm --dry-run` reads (the PR, the comments, the remote's default branch) and writes nothing. `validate` takes no config-loading shortcut: it loads the config itself and reports a bad one as a failed check.
 
 ## Minimal configuration
 

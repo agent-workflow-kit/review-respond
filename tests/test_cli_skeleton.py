@@ -132,7 +132,8 @@ def test_job_is_hidden_from_top_level_help(capsys: pytest.CaptureFixture[str]) -
 # validate is implemented (tests/test_validate.py), check, list and show in tests/test_check.py,
 # the hidden _job in tests/test_job.py, respond and stop in tests/test_respond.py and test_stop.py,
 # cron in tests/test_cron.py, pending in tests/test_pending.py, reject, edit and drop-reply in
-# tests/test_record_commands.py, export and prune in tests/test_export.py and test_prune.py
+# tests/test_record_commands.py, confirm (steps 1 to 5) in tests/test_confirm.py, export and prune
+# in tests/test_export.py and test_prune.py
 IMPLEMENTED = {
     "validate",
     "check",
@@ -146,6 +147,8 @@ IMPLEMENTED = {
     "reject",
     "edit",
     "drop-reply",
+    "confirm",
+    "approve",
     "export",
     "prune",
 }
@@ -425,8 +428,8 @@ def test_human_flags_pass_with_human_actor(
         assert code == 10
         return
     code, _, err = run(capsys, *argv, "--actor", "human:alice")
-    assert code == 1  # reaches dispatch: the command itself is not implemented yet
-    assert "not implemented yet" in err
+    assert code == 10  # reaches `confirm`'s handler: nothing stored, so not_found
+    assert "no pending record" in err
 
 
 def test_human_only_lists_every_offending_flag(capsys: pytest.CaptureFixture[str]) -> None:
@@ -773,12 +776,13 @@ def test_subprocess_version_and_no_tty_actor(tmp_path: Path) -> None:
     assert json.loads(proc.stdout)["error"]["code"] == "human_only"
 
 
-def test_subprocess_result_file_and_unimplemented(tmp_path: Path) -> None:
+def test_subprocess_result_file_matches_stdout(tmp_path: Path) -> None:
+    # Every command is implemented: confirm of an unknown id is a not_found refusal (10)
     result = tmp_path / "r.json"
     proc = run_subprocess(
         tmp_path, "confirm", "rp-aaaaaaaa", "--json", "--result-file", str(result)
     )
-    assert proc.returncode == 1
+    assert proc.returncode == 10
     assert result.read_text() == proc.stdout
 
 
@@ -834,6 +838,9 @@ PRODUCED_HERE = {
     "refused",
     # test_respond.py
     "nothing_to_respond",
+    # test_confirm.py
+    "throwaway_missing",
+    "confirmation_required",
 }
 # error.code -> the issue whose feature produces it (tracked, per #6's acceptance criteria).
 OWNER_ISSUE = {
@@ -843,8 +850,6 @@ OWNER_ISSUE = {
     "reply_failed": 35,
     "outcome_unknown": 34,
     "identity_missing": 33,
-    "throwaway_missing": 32,
-    "confirmation_required": 32,
     "escalated": 37,
 }
 
@@ -1167,7 +1172,7 @@ def test_dry_run_is_accepted_only_where_documented(
     # `reject` and `drop-reply` find no record: exit 10; `edit` has no text to replace: exit 2
     if command in ("check", "prune"):
         expected = 0
-    elif command in ("respond", "stop", "reject", "drop-reply"):
+    elif command in ("respond", "stop", "reject", "drop-reply", "confirm", "approve"):
         expected = 10
     else:
         expected = 2 if command == "edit" else 1
@@ -1180,7 +1185,7 @@ def test_override_escalation_is_accepted_only_on_respond_and_confirm(
 ) -> None:
     extra = ["--dry-run"] if command == "respond" else []  # nothing to ask: exit 10 not_found
     code = run(capsys, *argv_for(command, "--override-escalation", "--actor", "human:a", *extra))[0]
-    accepted = {"respond": 10, "confirm": 1, "approve": 1}
+    accepted = {"respond": 10, "confirm": 10, "approve": 10}
     assert code == accepted.get(command, 2)
 
 
@@ -1194,7 +1199,7 @@ def test_expect_rejects_anything_but_64_lowercase_hex(
 
 
 def test_expect_accepts_64_lowercase_hex(capsys: pytest.CaptureFixture[str]) -> None:
-    assert run(capsys, "confirm", "rp-aaaaaaaa", "--expect", "0123456789abcdef" * 4)[0] == 1
+    assert run(capsys, "confirm", "rp-aaaaaaaa", "--expect", "0123456789abcdef" * 4)[0] == 10
 
 
 def test_abbreviated_flags_are_rejected(capsys: pytest.CaptureFixture[str]) -> None:

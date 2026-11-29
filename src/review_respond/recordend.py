@@ -26,13 +26,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
-from .errors import CliError
+from .errors import FATAL_CODES, CliError
 from .pending import Record, get_record, has_records
 from .rounds import settle_pending
 from .store import Lease, cas_update, pr_digest, pr_lease_key
 
 ENDS: Final = ("rejected", "expired", "closed")
-FATAL_CODES: Final = ("lease_lost", "state_unsafe", "version_skew")
 _REASONS: Final = {"rejected": "rejected", "expired": "expired", "closed": "pr_closed"}
 
 

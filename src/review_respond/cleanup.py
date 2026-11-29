@@ -36,8 +36,10 @@ Seams owned by later issues:
   ``queued`` or ``running`` when the stage's own removal failed or the job died.
 - Clean checkouts (``role=clean``) are removed once their round is not ``queued`` or ``running``
   and no record of the round is ``pushing`` (a clean checkout is removed in ``pending`` or
-  ``pushed``, never while the push is in doubt). TODO(#32): the clean checkout of confirm time is
-  named by ``clean_throwaway_id`` on the record and recorded here like the one of record time.
+  ``pushed``, never while the push is in doubt). The clean checkout of confirm time is named by
+  ``clean_throwaway_id`` on the record and recorded here like the one of record time (a
+  ``role=clean`` row for the record's round, written by ``confirmdiff`` the moment ``create``
+  answers); ``remove_clean`` removes one of them at once, under the PR's lease.
 - ``recordend.end_record`` calls ``Cleanup.run_pr`` after the transaction that ends a record.
 - ``prune`` (``prune.py``) removes old throwaways whose labels name terminal records, including
   the throwaway of a terminal round that never recorded it, and deletes the
@@ -412,6 +414,17 @@ class Cleanup:
         if result.returncode == 20:
             return "in_use" if _error_reason(result) == "in_use" else "refused"
         return str(result.returncode)
+
+    def remove_clean(self, lease: Lease, pr: str, round_id: str, wt: str) -> bool:
+        """Remove one recorded clean checkout now, under the PR's lease (``confirm``: a leaked
+        one before a new one is made, and one a refusal leaves behind). The same look as the
+        pass takes first (``wtctl show`` must return this round's clean checkout). True when it
+        is gone; otherwise the row stays ``pending`` for the next pass."""
+        _require(lease, pr_lease_key(pr_digest(pr)), "a PR")
+        self._started = _monotonic()
+        report = Report()
+        self._one(lease, pr, round_id, wt, report, "clean")
+        return wt in report.removed
 
     # -- the whole state -----------------------------------------------------------------------
 

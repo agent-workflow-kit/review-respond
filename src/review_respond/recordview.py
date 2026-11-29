@@ -136,7 +136,12 @@ def show_record(store: Store, record_id: str) -> Outcome:
     record = pending.get_record(store.conn, record_id)
     if record is None:
         raise CliError("not_found", "no pending record matches")
-    text = pending.read_text(state, record)
+    return render_record(record, pending.read_text(state, record))
+
+
+def render_record(record: Record, text: RecordText) -> Outcome:
+    """The ``show`` result of a record whose stored files ``text`` was just verified (``confirm``
+    prints the same text before it asks)."""
     item = pending_object(record, text)
     diff = _text(text.diff.decode("utf-8", "surrogateescape"))
     added = count_non_ascii_added(text.diff)
