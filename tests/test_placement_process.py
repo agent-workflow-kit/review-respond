@@ -62,6 +62,7 @@ from tests.test_job import (
     artifact_file,
     fork_agent,
     good_artifact,
+    script_clean,
     script_cleanup_fallbacks,
     script_show,
     script_throwaway,
@@ -247,6 +248,8 @@ def scripts_for_round(
     )
     if not final_show:
         return  # the job is killed before it asks
+    if not live:  # a live agent leaves the round to the finalizer before the diff
+        script_clean(sc)
     ref = artifact_file(sc, good_artifact(replies=[{"comment_id": comment, "body": "Renamed."}]))
     shown = show_after(sc, artifact=ref, status="live" if live else "parked")
     shown["agent"] = fork_agent(sc.rid, status="live" if live else "parked") | {"agent_id": fork}
@@ -271,7 +274,7 @@ def test_both_placements_run_the_job_to_the_same_end(
     eventually(lambda: gone(pid), what="the job process to end")
     jobs.reap()
     row = sc.round()
-    # a valid artifact is where #23 stops: the stored diff and the record are #28's and #29's
+    # a valid artifact is where the round stops after the stored diff: the record is #29's
     assert (row["state"], row["agent_id"], row["counted"]) == ("running", FORK, 1)
     assert sc.comment_states()[C1] == "delivered"
     assert sc.temp_files() == []
@@ -284,6 +287,9 @@ def test_both_placements_run_the_job_to_the_same_end(
         ("agent-spawn", "resume"),
         ("agent-spawn", "wait"),
         ("agent-spawn", "show"),
+        ("wtctl", "create"),
+        ("wtctl", "extract"),
+        ("wtctl", "remove"),
     ]
     if jobs.how == "detached":
         assert row["detached_started_at"] is not None and row["job_id"] is None

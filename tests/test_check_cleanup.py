@@ -325,7 +325,11 @@ def test_a_job_whose_round_stays_running_cleans_nothing(job_scene: Scene) -> Non
     happy(job_scene)
     job_scene.job()
     assert job_scene.round()["state"] == "running"
-    assert job_scene.calls("wtctl", "remove") == [] and job_scene.calls("wtctl", "list") == []
+    # the cleanup removes nothing of the running round; the only remove is the diff stage's own
+    # clean checkout, and nothing is listed
+    removes = job_scene.calls("wtctl", "remove")
+    assert [c.positionals["selector"] for c in removes] == ["wt-cleanaa2"]
+    assert job_scene.calls("wtctl", "list") == []
     assert job_scene.sql("SELECT state FROM forks") == [("round",)]
 
 

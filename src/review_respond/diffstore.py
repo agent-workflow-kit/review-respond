@@ -23,7 +23,6 @@ import hashlib
 import os
 import re
 import time
-import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,7 +64,7 @@ def _untrusted_path(path: str) -> bool:
     character): it counts as off-limits (fails closed)."""
     if not path or path[0] == '"' or "\\" in path or "�" in path:
         return True
-    return any(unicodedata.category(ch) == "Cc" for ch in path)
+    return any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in path)  # C0, DEL, C1
 
 
 def _segment_match(pattern: str, text: str) -> bool:

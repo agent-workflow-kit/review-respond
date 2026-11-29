@@ -331,7 +331,10 @@ def script_clean(
 
     base = {"src/app.py": "x = 0\n"} if base is None else base
     extracted = {"src/app.py": "x = 1\n"} if extracted is None else extracted
-    path = sc.world.root / "tw" / "clean1"
+    n = 1
+    while (sc.world.root / "tw" / f"clean{n}").exists():
+        n += 1
+    path = sc.world.root / "tw" / f"clean{n}"
     path.mkdir(parents=True)
     path.chmod(0o700)
     plain_git(sc.world, ["init", "-q", "-b", "main", "."], cwd=path)
@@ -346,7 +349,8 @@ def script_clean(
     for rel in deleted or []:
         (path / rel).unlink()
     labels = sorted(["app=review-respond", "role=clean", f"round={sc.rid}"])
-    doc = tw_doc(path, sc.rid, id=CLEAN, labels=labels, path=str(path))
+    clean_id = f"wt-cleanaa{n + 1}"  # a new wtctl id for every clean checkout
+    doc = tw_doc(path, sc.rid, id=clean_id, labels=labels, path=str(path))
     sc.fakes.script("wtctl", "create", json=doc)
     written = [{"path": p, "bytes": 6, "mode": "0644", "created": False} for p in extracted]
     gone = [{"path": p, "result": "deleted"} for p in deleted or []]
@@ -358,8 +362,8 @@ def script_clean(
         sc.fakes.script("wtctl", "extract", json={"error": {"code": "extract_invalid",
                         "message": "refused"}}, exit=extract_exit, schema=False)  # fmt: skip
     if remove:
-        sc.fakes.script("wtctl", "remove", json=removed(CLEAN, sc.rid),
-                        match={"positionals": {"selector": CLEAN}})  # fmt: skip
+        sc.fakes.script("wtctl", "remove", json=removed(clean_id, sc.rid),
+                        match={"positionals": {"selector": clean_id}})  # fmt: skip
     return path
 
 
