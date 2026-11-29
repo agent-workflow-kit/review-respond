@@ -66,6 +66,8 @@ LAUNCHER_PREFIXES = ("python",)  # python, python3, python3.12: they can run any
 # (parameter and command expansion, globbing build a name the scan never sees): refused.
 INDECIDABLE_SHELLS = frozenset({"sh", "bash", "dash", "zsh"})
 INDECIDABLE_CHARS = frozenset("$`*?[")
+INTERPRETERS = frozenset({"perl", "ruby", "node", "awk", "gawk", "mawk"})  # and python*
+PLAIN_PATH = re.compile(r"[\w./+-]+")
 SYSTEM_DIRS = (
     "/usr/bin",
     "/usr/sbin",
@@ -126,15 +128,36 @@ def _is_launcher(names: set[str]) -> bool:
     return bool(names & LAUNCHERS) or any(n.startswith(LAUNCHER_PREFIXES) for n in names)
 
 
-def _shell_command_strings(names: set[str], tokens: Sequence[str]) -> list[str]:
-    """The strings given to ``-c`` (also in clusters such as ``-lc``) of sh, bash, dash or zsh."""
-    if not names & INDECIDABLE_SHELLS:
-        return []
-    out: list[str] = []
-    for index, token in enumerate(tokens[1:-1], start=1):
-        if token.startswith("-") and not token.startswith("--") and "c" in token[1:]:
-            out.append(tokens[index + 1])
-    return out
+def _is_cluster(token: str, letters: str) -> bool:
+    """A short-option cluster such as ``-c``, ``-lc`` or ``-Ic`` holding one of ``letters``."""
+    return (
+        token.startswith("-") and not token.startswith("--") and bool(set(letters) & set(token[1:]))
+    )
+
+
+def _scan_code_strings(
+    names: set[str], tokens: Sequence[str], *, own_python: bool = False
+) -> tuple[list[str], list[str]]:
+    """Code strings handed to a shell and to an interpreter, wherever they sit in the argv.
+
+    A shell (or ``su``) named by any token, not only the program, is followed to its ``-c`` string;
+    perl, ruby, node, awk and python* are followed to their ``-c``/``-e``/``-E`` string."""
+    shell_strings: list[str] = []
+    code_strings: list[str] = []
+    for index, token in enumerate(tokens):
+        base = {Path(token).name} | (names if index == 0 else set())
+        is_shell = bool(base & (INDECIDABLE_SHELLS | {"su"}))
+        is_interp = any(n in INTERPRETERS or n.startswith("python") for n in base)
+        if not (is_shell or is_interp):
+            continue
+        if is_interp and not is_shell and index == 0 and own_python:
+            continue  # the test run's own interpreter, started directly (never via a launcher)
+        for j in range(index + 1, len(tokens) - 1):
+            if is_shell and _is_cluster(tokens[j], "c"):
+                shell_strings.append(tokens[j + 1])
+            if is_interp and _is_cluster(tokens[j], "ceE"):
+                code_strings.append(tokens[j + 1])
+    return shell_strings, code_strings
 
 
 def _resolve(executable: str, env: dict[str, str]) -> Path | None:
@@ -228,12 +251,20 @@ def check_exec(
         and not any(real.is_relative_to(r) for r in _allowed_roots(state))
     ):
         raise _violate(state, f"{real} is outside the directories tests may execute from")
-    for command in _shell_command_strings(names, tokens):
+    shell_strings, code_strings = _scan_code_strings(
+        names,
+        tokens,
+        own_python=real is not None and real == Path(os.path.realpath(sys.executable)),
+    )
+    for command in shell_strings:
         if INDECIDABLE_CHARS & set(command):
             raise _violate(
                 state,
                 f"a shell -c string with $, a backtick or a glob is undecidable: {command[:60]!r}",
             )
+    for code in code_strings:
+        if not PLAIN_PATH.fullmatch(code):
+            raise _violate(state, f"an interpreter -c/-e code string is undecidable: {code[:60]!r}")
     if _is_launcher(names):
         for token in tokens[1:]:
             bad = _forbidden_words(state, token, env_map)

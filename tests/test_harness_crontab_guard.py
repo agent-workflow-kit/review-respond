@@ -140,3 +140,55 @@ def test_a_shell_command_string_that_cannot_be_read_is_refused(
     with pytest.raises(GuardViolation, match="undecidable"):
         guard.check_exec(shell, [shell, "-lc", command], world.env)
     guard.check_exec(shell, [shell, "-c", "true"], world.env)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["env", "bash", "-c", "c=cron; ${c}tab -l"],
+        ["timeout", "5", "bash", "-c", "c=cron; ${c}tab -l"],
+        ["nice", "-n", "5", "sh", "-lc", "`echo crontab` -l"],
+        ["flock", "f", "sh", "-c", "$(echo crontab) -l"],
+        ["nohup", "dash", "-c", "/usr/bin/cron* -l"],
+        ["setsid", "zsh", "-c", "/usr/bin/[c]rontab -l"],
+        ["xargs", "bash", "-c", "x=cron; ${x}tab"],
+        ["sudo", "sh", "-c", "c=cron; ${c}tab -l"],
+        ["su", "-c", "c=cron; ${c}tab -l"],
+        ["find", ".", "-exec", "bash", "-c", "c=cron; ${c}tab", ";"],
+        ["busybox", "sh", "-c", "c=cron; ${c}tab"],
+        ["env", "FOO=1", "busybox", "sh", "-c", "$(echo crontab)"],
+        ["python3", "-c", "import os; os.system('x')"],
+        ["env", "python3.12", "-c", "import os"],
+        ["timeout", "5", "perl", "-e", "system('x')"],
+        ["perl", "-E", "say 1"],
+        ["ruby", "-e", "system 'x'"],
+        ["node", "-e", "require('x')"],
+        ["nice", "awk", "-e", "BEGIN{system(1)}"],
+    ],
+)
+def test_wrapped_shells_and_interpreters_are_scanned(world: World, argv: list[str]) -> None:
+    with pytest.raises(GuardViolation, match="undecidable"):
+        guard.check_exec(argv[0], argv, world.env)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["timeout", "5", "sh", "script.sh"],
+        ["env", "FOO=1", "python", "script.py"],
+        ["env", "bash", "-c", "true"],
+        ["nice", "python3", "-c", "script.py"],
+    ],
+)
+def test_a_wrapped_call_without_undecidable_constructs_is_allowed(
+    world: World, argv: list[str]
+) -> None:
+    guard.check_exec(argv[0], argv, world.env)
+
+
+def test_the_runs_own_interpreter_started_directly_may_take_code(world: World) -> None:
+    import sys
+
+    guard.check_exec(sys.executable, [sys.executable, "-c", "print(1)"], world.env)
+    with pytest.raises(GuardViolation, match="undecidable"):
+        guard.check_exec("env", ["env", sys.executable, "-c", "print(1)"], world.env)
