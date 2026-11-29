@@ -25,7 +25,7 @@ import re
 import secrets
 import stat
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Final
 
@@ -39,6 +39,7 @@ AUDIT_NAME: Final = "audit.jsonl"
 LOG_NAME: Final = "log.jsonl"
 MAX_KEY_CHARS: Final = 256
 MAX_DECISION_IDS: Final = 16
+MAX_READ_LINE: Final = 1 << 20  # `export` skips a line longer than this (1 MiB)
 
 # The patterns of schemas/defs.json (tests/test_audit_log.py fails when they drift).
 _HOST: Final = (
@@ -334,6 +335,41 @@ class JsonlFile:
                 if locked:
                     with contextlib.suppress(OSError):
                         fcntl.flock(fd, fcntl.LOCK_UN)
+
+    def read_lines(self, *, max_line: int = MAX_READ_LINE) -> Iterator[bytes | None]:
+        """The lines of the file, oldest first, for ``export`` (a reader: it never creates the
+        file and takes no lock; the file is append-only, so a line is whole or the last one).
+
+        A missing file yields nothing. The file is checked like the writers check it (a symlink,
+        FIFO, hard-linked, foreign or group/world-accessible file is ``state_unsafe``). A line
+        longer than ``max_line`` bytes yields ``None`` (it is skipped, not read into memory); the
+        final line is yielded whether or not it ends with a newline (a crashed writer's torn
+        line is the caller's to judge).
+        """
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        try:
+            fd = os.open(self.name, flags, dir_fd=self._dir_fd)
+        except FileNotFoundError:
+            return
+        except OSError:
+            raise _unsafe(f"{self.path} is not a plain file; refusing to use it") from None
+        try:
+            self._verify(os.fstat(fd))
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                while True:
+                    line = handle.readline(max_line + 1)
+                    if not line:
+                        return
+                    if len(line) > max_line and not line.endswith(b"\n"):
+                        while True:  # drop the rest of the over-long line
+                            rest = handle.readline(max_line)
+                            if not rest or rest.endswith(b"\n"):
+                                break
+                        yield None
+                        continue
+                    yield line.rstrip(b"\n")
+        finally:
+            os.close(fd)
 
     def close(self) -> None:
         with self._lock:

@@ -119,17 +119,14 @@ review-respond drop-reply <id> <comment_id>
 review-respond confirm <id> [--allow-sensitive] [--expect SHA] [--override-escalation]  (alias: approve; runs the checks of its steps 1 to 5, then stops with exit 1 `internal`: the commit, the push and the replies are not implemented yet)
 review-respond stop <round>
 review-respond cron install|uninstall
+review-respond export [--since T]
+review-respond prune [--older-than D] [--dry-run]
 review-respond validate
 ```
 
-Planned, not yet implemented (each exits 1 `internal` with a clear message today):
+`export` prints the records of `log.jsonl` and `audit.jsonl` as JSON lines (`--since` takes an RFC 3339 time with an offset or a duration). `prune` removes finished records, old rounds of closed PRs, their stored files and old throwaways, never a live round, a pending confirmation or either log file; `prune --dry-run` lists what it would remove. Like every command except `validate`, `export` exits 2 `config_invalid` with an invalid config: run `validate` and edit the file.
 
-```text
-review-respond export
-review-respond prune
-```
-
-`check`, `respond`, `stop` and `cron` take `--dry-run`: no sibling write is made and no host is contacted (version probes and the crontab read still run). `confirm --dry-run` reads (the PR, the comments, the remote's default branch) and writes nothing. `validate` takes no config-loading shortcut: it loads the config itself and reports a bad one as a failed check.
+`check`, `respond`, `stop`, `prune` and `cron` take `--dry-run`: no sibling write is made and no host is contacted (version probes and the crontab read still run). `confirm --dry-run` reads (the PR, the comments, the remote's default branch) and writes nothing. `validate` takes no config-loading shortcut: it loads the config itself and reports a bad one as a failed check.
 
 ## Minimal configuration
 

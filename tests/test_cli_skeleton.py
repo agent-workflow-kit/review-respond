@@ -132,7 +132,8 @@ def test_job_is_hidden_from_top_level_help(capsys: pytest.CaptureFixture[str]) -
 # validate is implemented (tests/test_validate.py), check, list and show in tests/test_check.py,
 # the hidden _job in tests/test_job.py, respond and stop in tests/test_respond.py and test_stop.py,
 # cron in tests/test_cron.py, pending in tests/test_pending.py, reject, edit and drop-reply in
-# tests/test_record_commands.py, confirm (steps 1 to 5) in tests/test_confirm.py
+# tests/test_record_commands.py, confirm (steps 1 to 5) in tests/test_confirm.py, export and prune
+# in tests/test_export.py and test_prune.py
 IMPLEMENTED = {
     "validate",
     "check",
@@ -148,6 +149,8 @@ IMPLEMENTED = {
     "drop-reply",
     "confirm",
     "approve",
+    "export",
+    "prune",
 }
 
 
@@ -773,10 +776,13 @@ def test_subprocess_version_and_no_tty_actor(tmp_path: Path) -> None:
     assert json.loads(proc.stdout)["error"]["code"] == "human_only"
 
 
-def test_subprocess_result_file_and_unimplemented(tmp_path: Path) -> None:
+def test_subprocess_result_file_matches_stdout(tmp_path: Path) -> None:
+    # Every command is implemented: confirm of an unknown id is a not_found refusal (10)
     result = tmp_path / "r.json"
-    proc = run_subprocess(tmp_path, "export", "--json", "--result-file", str(result))
-    assert proc.returncode == 1
+    proc = run_subprocess(
+        tmp_path, "confirm", "rp-aaaaaaaa", "--json", "--result-file", str(result)
+    )
+    assert proc.returncode == 10
     assert result.read_text() == proc.stdout
 
 
@@ -1159,11 +1165,12 @@ def test_dry_run_is_accepted_only_where_documented(
     command: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code = run(capsys, *argv_for(command, "--dry-run"))[0]
-    # `check --dry-run` is implemented: with no state directory it prints an empty result;
+    # `check --dry-run` and `prune --dry-run` are implemented: with no state directory they print
+    # an empty result;
     # `respond` and `stop` have nothing stored to answer from: exit 10 `not_found`; `cron` stops
     # at exit 1 because no review-respond executable is on the test PATH (nothing is written)
     # `reject` and `drop-reply` find no record: exit 10; `edit` has no text to replace: exit 2
-    if command == "check":
+    if command in ("check", "prune"):
         expected = 0
     elif command in ("respond", "stop", "reject", "drop-reply", "confirm", "approve"):
         expected = 10

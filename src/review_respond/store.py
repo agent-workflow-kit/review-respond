@@ -874,6 +874,40 @@ class StateDir:
             os.close(dfd)
         return removed
 
+    def owner_newest_mtime(self, owner: str) -> float | None:
+        """The latest modification time of the owner's directory and the entries in it (nothing
+        is followed or opened but the directory); None when there is no such directory. ``prune``
+        uses it as the age of a directory no record names (a file's mtime is refreshed when its
+        content is stored again, so the newest of them is the last time anything touched it)."""
+        _stored_owner(owner)
+        try:
+            os.lstat(FILES_DIR, dir_fd=self.fd)
+        except FileNotFoundError:
+            return None
+        root_fd = _open_dir(self.path / FILES_DIR, euid=self.euid, create=False, dir_fd=self.fd)
+        try:
+            try:
+                os.lstat(owner, dir_fd=root_fd)
+            except FileNotFoundError:
+                return None
+            dfd = _open_dir(
+                self.path / FILES_DIR / owner,
+                euid=self.euid,
+                create=False,
+                dir_fd=root_fd,
+                check_mode=False,
+            )
+        finally:
+            os.close(root_fd)
+        try:
+            newest = os.fstat(dfd).st_mtime
+            for name in os.listdir(dfd):
+                with contextlib.suppress(FileNotFoundError):
+                    newest = max(newest, os.lstat(name, dir_fd=dfd).st_mtime)
+            return newest
+        finally:
+            os.close(dfd)
+
     def delete_owner_files(self, owner: str) -> None:
         """Remove the owner's directory and its files (they go only with their owner).
 

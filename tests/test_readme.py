@@ -64,9 +64,11 @@ def test_every_command_named_in_a_readme_block_exists_in_the_parser() -> None:
 
 def test_the_commands_section_matches_the_handlers() -> None:
     commands = _section(README, "Commands")
-    implemented_block, planned_block = _code_blocks(commands, "text")
+    # The Planned block is dropped once every command is implemented.
+    implemented_block, *planned_blocks = _code_blocks(commands, "text")
+    assert len(planned_blocks) <= 1, "at most one Planned block after the Implemented one"
     implemented = _commands_in(implemented_block)
-    planned = _commands_in(planned_block)
+    planned = _commands_in(planned_blocks[0]) if planned_blocks else set()
     handled = set(cli.HANDLERS) - {"_job"}
     hint = (
         "move the command between the Implemented and Planned blocks of the README Commands "

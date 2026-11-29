@@ -7,6 +7,7 @@ import os
 import stat
 import sys
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -57,12 +58,13 @@ class Outcome:
     ``exit_code`` instead of raising ``CliError``.
     """
 
-    payload: dict[str, Any] = field(default_factory=lambda: {})
+    # An object, except `export --json`, which prints one array (schemas/cli/export.json).
+    payload: Any = field(default_factory=lambda: {})
     human: str = ""
     exit_code: int = 0
 
 
-def dump_json(document: dict[str, Any]) -> str:
+def dump_json(document: Any) -> str:
     return json.dumps(document, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
 
 
@@ -130,7 +132,29 @@ def _silence_stdout() -> None:
         pass
 
 
-def emit(document: dict[str, Any], human: str, exit_code: int, ctx: Context) -> int:
+def stream_stdout(lines: Iterable[str]) -> tuple[int, bool]:
+    """Write each of ``lines`` to stdout as it arrives; returns ``(exit_code, reader_closed)``.
+
+    A closed reader (broken pipe) is not an error: the stream stops, stdout is silenced and the
+    code is 0. Any other failed write is reported on stderr and is code 1.
+    """
+    try:
+        out = sys.stdout
+        for line in lines:
+            out.write(line)
+        out.flush()
+    except BrokenPipeError:
+        _silence_stdout()
+        return 0, True
+    except (OSError, ValueError, AttributeError) as exc:
+        if sys.stdout is not None:
+            _silence_stdout()
+        warn(f"{PROG}: cannot write to stdout ({type(exc).__name__})\n")
+        return 1, False
+    return 0, False
+
+
+def emit(document: Any, human: str, exit_code: int, ctx: Context) -> int:
     """Print the result and write ``--result-file``; returns the exit code to use.
 
     The JSON document is written to ``--result-file`` whatever the exit code and whether or not

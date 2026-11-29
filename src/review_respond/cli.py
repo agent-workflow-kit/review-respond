@@ -21,8 +21,10 @@ from .confirm import handle as handle_confirm
 from .cron import handle as handle_cron
 from .durations import parse_duration, parse_since
 from .errors import CliError, error_envelope
+from .exportcmd import handle as handle_export
 from .job import handle as handle_job
 from .output import PROG, Context, Outcome, emit, sanitize_line, warn
+from .prune import handle as handle_prune
 from .recordcmd import handle_drop_reply, handle_edit, handle_reject
 from .recordview import handle_pending
 from .respond import handle as handle_respond
@@ -47,8 +49,10 @@ HANDLERS: dict[str, Handler] = {
     "cron": handle_cron,
     "drop-reply": handle_drop_reply,
     "edit": handle_edit,
+    "export": handle_export,
     "list": handle_list,
     "pending": handle_pending,
+    "prune": handle_prune,
     "reject": handle_reject,
     "respond": handle_respond,
     "show": handle_show,
