@@ -1599,3 +1599,9 @@ def test_the_file_modes_of_the_helper_files_are_not_read_as_permission(tmp_path:
     f = tmp_path / "f"
     f.write_text("x")
     assert stat.S_ISREG(os.lstat(f).st_mode)
+
+
+def test_rev_parse_short_is_refused(hg: HardenedGit) -> None:
+    """``core.abbrev=40`` makes ``--short`` return the full id, so the option is not offered."""
+    with pytest.raises(HardenedGitError):
+        planned(hg, "rev-parse", ["--short", "--verify", "HEAD"])

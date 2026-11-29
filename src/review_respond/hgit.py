@@ -6,10 +6,12 @@ call it and never run git any other way:
 - todo(#28): the stored diff (``add --pathspec-from-file``, ``diff --cached`` in three forms) calls
   :meth:`HardenedGit.run`; the pathspec file must come from that issue's own stored-file
   directory (this module checks that it is a regular file you own, not a symlink and not under
-  ``.git``, but not where it lives).
+  ``.git``, but not where it lives). Git reopens the file by path after the check, so the caller
+  must keep it in a directory no other user can write (otherwise there is a race window).
 - todo(#33): the commit (``commit -F <message file>``) and its identity call
   :meth:`HardenedGit.run`; the message file must come from that issue's own stored-file directory
-  (the same checks, the same limit: the caller decides the location).
+  (the same checks, the same limit: the caller decides the location, and git reopens the file by
+  path after the check, so that directory must not be writable by any other user).
 - todo(#34): the push, ``remote_head`` and the default-branch read call :meth:`HardenedGit.push`
   and :meth:`HardenedGit.ls_remote`, then :func:`parse_ls_remote`, :func:`remote_ref_sha` and
   :func:`default_branch`.
@@ -29,7 +31,11 @@ What one call does:
   cut off, nothing runs (fail closed), as does a config with a ``hook.*`` key or a name that is
   not valid UTF-8. A network command accepts only a short allowlist of config keys
   (:func:`network_config_problem`); anything else, such as ``url.*.insteadOf`` or a
-  ``remote.<URL>.url``, is refused.
+  ``remote.<URL>.url``, is refused. The keys git writes for a partial clone
+  (``remote.<n>.promisor``, ``remote.<n>.partialclonefilter``, ``extensions.partialclone``), sparse checkout
+  (``core.sparsecheckout``), ``--mirror`` (``remote.<n>.mirror``) and ``remote.<n>.tagopt`` are
+  not on it, so such a checkout is refused for ``ls-remote`` and ``push`` (fail closed); the clean
+  throwaway must be a plain clone.
 - Output is capped through the gateway (``max_output``) and every call has a timeout; the
   gateway stops the whole process group on either.
 - The checkout must be a directory owned by the current user whose ``.git`` is a real directory (no
@@ -45,8 +51,9 @@ others follow from them: literal pathspecs come from ``GIT_LITERAL_PATHSPECS`` (
 with the other flags and cannot be passed (5).
 
 Untrusted text never travels in argv or the environment: a commit message goes in a file named by
-``-F``, a path list in a file named by ``--pathspec-from-file``. What does reach argv is checked:
-option tokens against the exact table, option values (a file value is a regular file owned by the
+``-F``, a path list in a file named by ``--pathspec-from-file``; such a file is validated and then
+reopened by git by path, so the caller keeps it in a directory no other user can write. What does
+reach argv is checked: option tokens against the exact table, option values (a file value is a regular file owned by the
 current user, not a symlink and not under ``.git``), revisions (``HEAD`` with one ``~N``/``^N``
 suffix, or a full hex object id), ``config --get`` keys, paths (the artifact path rules, a count cap
 and a 64 KiB total cap), refs, URLs and the identity. The path list file is read and every entry
@@ -151,7 +158,6 @@ _OPTIONS: dict[str, dict[str, str]] = {
         "-q": _FLAG,
         "--abbrev-ref": _FLAG,
         "--symbolic-full-name": _FLAG,
-        "--short": _FLAG,
     },
     "config": {
         "--list": _FLAG,
