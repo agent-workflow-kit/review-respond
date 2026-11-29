@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -31,7 +32,8 @@ def alive(pid: int) -> bool:
 def kill_own(pid: int, started: str | None) -> None:
     """Kill exactly the process recorded earlier (same pid and start time), nothing else."""
     if started is not None and start_time(pid) == started:
-        os.kill(pid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
 
 
 @pytest.fixture
