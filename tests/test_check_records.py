@@ -159,6 +159,21 @@ def test_a_stored_closed_pr_is_not_acted_on_when_the_host_read_failed(
     assert states(scene) == ("pending", "pending")
 
 
+def test_a_stored_closed_pr_is_not_acted_on_when_its_own_read_failed(
+    scene: Scene, capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_record(scene)
+    scene.sql("UPDATE prs SET host_state = 'closed'")
+    script_prs(scene.fakes, [builders.pr_item(7)])  # the host listing succeeds ...
+    scene.fakes.script(
+        "forgectl", "comments", json=builders.error_envelope("upstream_error", "boom"), exit=12,
+        match={"positionals": {"pr": PR7}},
+    )  # fmt: skip  # ... but this PR's own read fails
+    main(["check", "--json", "--config", str(scene.config)])
+    capsys.readouterr()
+    assert states(scene) == ("pending", "pending")
+
+
 def test_expiry_needs_no_host_read(scene: Scene, capsys: pytest.CaptureFixture[str]) -> None:
     make_record(scene, ttl=60.0, now=1.0)
     scene.sql("UPDATE prs SET host_state = 'closed'")

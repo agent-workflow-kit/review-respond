@@ -148,7 +148,8 @@ class _Pass:
             settings, store.source, self.gateway, config=ctx.config, log=ctx.log
         )
         self.results: dict[str, _PrResult] = {}
-        self.hosts_read: set[str] = set()  # the hosts read successfully in this pass
+        self.hosts_read: set[str] = set()  # the hosts listed successfully in this pass
+        self.prs_failed: set[str] = set()  # the PRs whose own read failed in this pass
         self.fresh: set[str] = set()  # the rounds this pass started: housekeeping leaves them be
 
     def now(self) -> float:
@@ -401,9 +402,10 @@ class _Pass:
             host = conn.execute("SELECT host_state FROM prs WHERE pr = ?", (pr,)).fetchone()
             if rec is None or host is None:
                 return
-            # `closed` is irreversible: it is acted on only after a successful host read in this
-            # pass (a stored `closed` of an earlier pass is not enough); expiry needs no read.
-            state = host[0] if host_of(pr) in self.hosts_read else "open"
+            # `closed` is irreversible: it is acted on only after a successful read of this PR in
+            # this pass (a stored `closed` of an earlier pass is not enough); expiry needs no read.
+            read = host_of(pr) in self.hosts_read and pr not in self.prs_failed
+            state = host[0] if read else "open"
             to = recordend.ending(rec, state, self.now())
             if to is not None:
                 # No `cleanup` here: the cleanup step of this pass (`_cleanup`) covers the PR.
@@ -565,8 +567,9 @@ class _Pass:
             report.hosts.append(_host_document(host))
             if not host.ok:
                 continue
-            self.hosts_read.add(host.host)
             failed = set(host.failed)
+            self.hosts_read.add(host.host)
+            self.prs_failed |= failed
             held = set(host.held)
             for pr in [*host.listed, *host.closed]:
                 errors = ["lower_failed"] if pr in failed else []
@@ -619,6 +622,8 @@ class _Pass:
                     errors.append("lower_failed")
             warnings = ["read_failed"] if errors else []
             self.hosts_read.add(host)
+            if errors:
+                self.prs_failed.add(pr)
             report.hosts.append({"host": host, "ok": True, "code": None, "warnings": warnings})
             report.prs.append(self.evaluate(pr, self.leases[pr], errors))
         self.start_rounds(pr)
