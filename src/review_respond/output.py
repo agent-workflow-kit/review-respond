@@ -57,12 +57,13 @@ class Outcome:
     ``exit_code`` instead of raising ``CliError``.
     """
 
-    payload: dict[str, Any] = field(default_factory=lambda: {})
+    # An object, except `export --json`, which prints one array (schemas/cli/export.json).
+    payload: Any = field(default_factory=lambda: {})
     human: str = ""
     exit_code: int = 0
 
 
-def dump_json(document: dict[str, Any]) -> str:
+def dump_json(document: Any) -> str:
     return json.dumps(document, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
 
 
@@ -130,7 +131,7 @@ def _silence_stdout() -> None:
         pass
 
 
-def emit(document: dict[str, Any], human: str, exit_code: int, ctx: Context) -> int:
+def emit(document: Any, human: str, exit_code: int, ctx: Context) -> int:
     """Print the result and write ``--result-file``; returns the exit code to use.
 
     The JSON document is written to ``--result-file`` whatever the exit code and whether or not

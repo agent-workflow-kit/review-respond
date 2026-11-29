@@ -20,6 +20,7 @@ from .config import ConfigError, LoadedConfig, load_config
 from .cron import handle as handle_cron
 from .durations import parse_duration, parse_since
 from .errors import CliError, error_envelope
+from .exportcmd import handle as handle_export
 from .job import handle as handle_job
 from .output import PROG, Context, Outcome, emit, sanitize_line, warn
 from .recordcmd import handle_drop_reply, handle_edit, handle_reject
@@ -45,6 +46,7 @@ HANDLERS: dict[str, Handler] = {
     "cron": handle_cron,
     "drop-reply": handle_drop_reply,
     "edit": handle_edit,
+    "export": handle_export,
     "list": handle_list,
     "pending": handle_pending,
     "reject": handle_reject,
