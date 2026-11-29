@@ -521,7 +521,7 @@ The generated profile is JSON (`schemas/permission-profile.json`, validated befo
 
 ### Artifact
 
-The agent files one JSON artifact with the Write tool in `$CSESSION_DIR/artifacts/` and reports `done` with `--artifact`. Exact shape (`schemas/artifact.json`): `skill_marker` (the string in the plugin's reference file), `replies` (list of `{comment_id, body}`), `changed_files` and `deleted_files` (lists of relative paths) and `commit_message`. Unknown keys are refused.
+The agent files one JSON artifact with the Write tool in `$CSESSION_DIR/artifacts/` and reports `done` with `--artifact`. Exact shape (`schemas/artifact.json`): `skill_marker` (the marker string in the bundled skill's `skills/respond-to-review/SKILL.md`, kept equal to `job.SKILL_MARKER` by a test), `replies` (list of `{comment_id, body}`), `changed_files` and `deleted_files` (lists of relative paths) and `commit_message`. Unknown keys are refused.
 
 review-respond reads the frozen artifact from `agent-spawn show --json` (`.runs[-1].outcome.report.artifact.path`), only once the run is final, and validates it with one function; a failure at a step is the round's `failure.reason`, and `artifact_invalid` carries the step as its `failure.detail`:
 
