@@ -131,7 +131,7 @@ def default_branch(
                 ssh_auth_sock=auth.ssh_auth_sock if auth else None,
             )
     except HardenedGitError as exc:
-        raise _push_failed(_scrub(auth, str(exc)[:200])) from None
+        raise _push_failed(_scrub(auth, str(exc))[:200]) from None
     except (GatewayError, OSError) as exc:
         raise _push_failed(type(exc).__name__) from None
     if not result.ok:

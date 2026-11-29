@@ -140,3 +140,45 @@ def test_the_gateway_namespace_is_all_that_is_used() -> None:
     gw = SimpleNamespace(env={}, run=lambda argv, **kw: Result(tuple(argv), 0, TOKEN, "", None))
     hosts = {"git.example.test": HostCredential(token_command=["/bin/h"])}
     assert creds(gw, hosts, {}).for_url(HTTPS).header is not None
+
+
+def test_a_host_key_with_a_port_matches_the_url_with_and_without_one() -> None:
+    c = creds(
+        FakeGateway(), {"git.example.test:8443": HostCredential(token_env="GT")}, {"GT": TOKEN}
+    )
+    assert c.for_url("https://git.example.test:8443/o/r").header is not None
+    assert c.for_url("https://git.example.test/o/r").header is not None
+
+
+def test_two_keys_that_differ_only_by_port_resolve_the_first_in_sorted_order() -> None:
+    hosts = {
+        "git.example.test:9000": HostCredential(token_env="B"),
+        "git.example.test:8443": HostCredential(token_env="A"),
+    }
+    c = creds(FakeGateway(), hosts, {"A": TOKEN, "B": "other-token-value"})
+    assert c.for_url(HTTPS).header == f"Authorization: Basic {BASIC}"
+
+
+def test_a_trailing_dot_host_still_gets_the_configured_token() -> None:
+    c = creds(FakeGateway(), {"git.example.test": HostCredential(token_env="GT")}, {"GT": TOKEN})
+    assert c.for_url("https://git.example.test./org/repo.git").header is not None
+
+
+def test_a_default_branch_read_error_is_scrubbed_before_it_is_cut(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from review_respond import confirmlive
+    from review_respond.hgit import HardenedGitError
+
+    class Refusing:
+        def __init__(self, *a: Any, **k: Any) -> None:
+            pass
+
+        def check_version(self) -> None:
+            raise HardenedGitError("x" * 195 + TOKEN + " tail")
+
+    monkeypatch.setattr(confirmlive, "HardenedGit", Refusing)
+    auth = Auth(header="H: v", secrets=(TOKEN,))
+    with pytest.raises(CliError) as err:
+        confirmlive.default_branch(None, tmp_path, HTTPS, auth)  # type: ignore[arg-type]
+    assert TOKEN[:6] not in err.value.message

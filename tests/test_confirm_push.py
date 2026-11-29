@@ -20,7 +20,8 @@ from review_respond.cleanup import Cleanup
 from review_respond.confirmdiff import Rebuilt
 from review_respond.confirmpush import PushCtx
 from review_respond.errors import CliError
-from review_respond.gateway import Gateway, Result
+from review_respond.gateway import Gateway, GatewayError, Result
+from review_respond.hgit import HardenedGit
 from review_respond.pending import Record, get_record
 from review_respond.pushcreds import Credentials
 from tests.harness import builders
@@ -141,6 +142,15 @@ def attention(env: Env) -> list[tuple[Any, ...]]:
     )
 
 
+def attention_of(env: Env, reason: str) -> list[dict[str, Any]]:
+    rows = sql(
+        env.world,
+        "SELECT payload FROM outbox WHERE hook = 'post-attention' AND reason = ? ORDER BY seq",
+        reason,
+    )
+    return [json.loads(r[0])["details"] for r in rows]
+
+
 def audit_push(env: Env) -> list[dict[str, Any]]:
     return [a for a in audit_lines(env.world) if a["action"] == "push"]
 
@@ -192,7 +202,16 @@ def use_fake(monkeypatch: pytest.MonkeyPatch, fake: FakeGit) -> FakeGit:
 
 OK = Result(("git",), 0, "", "", None)
 TIMED_OUT = Result(("git",), -9, "", "", None, timed_out=True)
-REJECTED = Result(("git",), 1, "", "! [remote rejected] HEAD -> feat/x (hook declined)", None)
+# the shape of real ``git push --porcelain``: the reason on stdout, the host's lines and git's own
+# ``error:``/``hint:`` lines on stderr
+REJECTED = Result(
+    ("git",),
+    1,
+    "To /remote.git\n!\tHEAD:refs/heads/feat/x\t[remote rejected] (hook declined)\nDone\n",
+    "remote: hook said no\nerror: failed to push some refs to '/remote.git'\nhint: Updates were"
+    " rejected\n",
+    None,
+)
 NETDOWN = Result(("git",), 128, "", "fatal: unable to access", None)
 
 
@@ -220,6 +239,8 @@ def test_the_record_goes_pending_pushing_pushed_with_the_sha_persisted_first(
     after = row(env)
     assert after.state == "pushed" and after.commit_sha == env.sha
     assert after.commit_shas == (env.sha,)
+    assert after.clean_throwaway_id == env.built.clean_id  # kept for Cleanup
+    assert env.built.clean_id not in env.rig.wtctl.removed_ids
 
 
 def test_the_push_url_ref_and_credentials_are_what_the_step_computed(
@@ -268,6 +289,9 @@ def test_a_moved_head_is_refused_before_anything_is_pushed(env: Env) -> None:
     assert env.built.clean_id in env.rig.wtctl.removed_ids
     (out,) = [a for a in audit_push(env) if a["phase"] == "outcome"]
     assert out["result"]["status"] == "refused" and out["result"]["reason"] == "remote_moved"
+    # the head found is noted in the same step as the return to pending (as step 2 does)
+    assert after.moved_head == moved
+    assert attention_of(env, "remote_moved") == [{"pending_id": env.record.id, "head_sha": moved}]
 
 
 def test_a_missing_ref_is_remote_moved_with_ref_missing(env: Env) -> None:
@@ -275,7 +299,7 @@ def test_a_missing_ref_is_remote_moved_with_ref_missing(env: Env) -> None:
     with pytest.raises(CliError) as err:
         push(env)
     assert err.value.reason == "remote_moved" and (err.value.details or {}).get("ref_missing")
-    assert row(env).state == "pending"
+    assert row(env).state == "pending" and row(env).moved_head is None  # no head to note
 
 
 def test_a_host_rejection_is_push_failed_and_queues_attention(env: Env) -> None:
@@ -289,6 +313,9 @@ def test_a_host_rejection_is_push_failed_and_queues_attention(env: Env) -> None:
     after = row(env)
     assert after.state == "pending" and after.commit_shas == (env.sha,)
     assert attention(env) == [("push_failed", env.record.id)]
+    (details,) = attention_of(env, "push_failed")
+    assert details["comment_count"] == 0  # failed replies, not all of them
+    assert env.built.clean_id in env.rig.wtctl.removed_ids
     (out,) = [a for a in audit_push(env) if a["phase"] == "outcome"]
     assert out["result"]["status"] == "failed" and out["result"]["exit_code"] == 12
 
@@ -322,6 +349,8 @@ def test_a_push_that_failed_after_the_remote_moved_is_remote_moved(
     with pytest.raises(CliError) as err:
         push(env)
     assert err.value.reason == "remote_moved" and row(env).state == "pending"
+    assert row(env).moved_head == "9" * 40
+    assert [a["head_sha"] for a in attention_of(env, "remote_moved")] == ["9" * 40]
 
 
 def test_a_timed_out_push_is_outcome_unknown_and_the_record_stays_pushing(
@@ -356,6 +385,8 @@ def test_a_failed_read_before_the_push_pushes_nothing_and_returns_to_pending(
         push(env)
     assert err.value.code == "push_failed" and "push" not in [c[0] for c in fake.calls]
     assert row(env).state == "pending" and attention(env) == [("push_failed", env.record.id)]
+    assert row(env).clean_throwaway_id is None
+    assert env.built.clean_id in env.rig.wtctl.removed_ids
 
 
 def test_the_audit_attempt_is_written_before_the_push_and_carries_the_decision_ids(
@@ -594,3 +625,297 @@ def test_a_record_that_is_not_pushing_cannot_be_resumed(env: Env) -> None:
     with pytest.raises(CliError) as err:
         resume(env, record=env.record)
     assert err.value.code == "internal"
+
+
+# ---- review round 1 ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("boom", [OSError("read failed"), GatewayError("on_spawn failed")])
+def test_a_push_that_failed_after_it_may_have_started_is_never_unsent(
+    env: Env, monkeypatch: pytest.MonkeyPatch, boom: BaseException
+) -> None:
+    # the remote advanced while the call was cut short: the record is pushed, never pending
+    use_fake(monkeypatch, FakeGit(env.sha, [env.base, env.sha], [boom]))
+    assert push(env) == env.sha
+    assert row(env).state == "pushed"
+
+
+@pytest.mark.parametrize("boom", [OSError("read failed"), GatewayError("on_spawn failed")])
+def test_a_push_cut_short_with_the_remote_unchanged_stays_pushing(
+    env: Env, monkeypatch: pytest.MonkeyPatch, boom: BaseException
+) -> None:
+    use_fake(monkeypatch, FakeGit(env.sha, [env.base, env.base], [boom]))
+    with pytest.raises(CliError) as err:
+        push(env)
+    assert err.value.code == "outcome_unknown"
+    assert row(env).state == "pushing" and not attention(env)
+    assert env.built.clean_id not in env.rig.wtctl.removed_ids
+
+
+def test_a_spawn_failure_sent_nothing_and_returns_to_pending(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from review_respond.gateway import SpawnError
+
+    use_fake(monkeypatch, FakeGit(env.sha, [env.base], [SpawnError("no git")]))
+    with pytest.raises(CliError) as err:
+        push(env)
+    assert err.value.code == "push_failed" and row(env).state == "pending"
+
+
+def ids(n: int) -> tuple[str, ...]:
+    return tuple(f"{i:08d}-2222-3333-4444-555555555555" for i in range(n))
+
+
+def test_more_decision_ids_than_the_schema_holds_do_not_wedge_the_push(env: Env) -> None:
+    # 16 stored ids plus one more of the command: capped, the push goes through
+    env.px.audit = AuditLog(
+        JsonlFile(env.rig.h.store.source, "audit.jsonl"),  # type: ignore[arg-type]
+        actor="human:tester",
+        decision_ids=[DECISION],
+    )
+    push(env, record=dataclasses.replace(env.record, decision_ids=ids(16)))
+    assert row(env).state == "pushed"
+    attempted, outcome = audit_push(env)
+    assert len(attempted["decision_id"]) == 16 and len(outcome["decision_id"]) == 16
+
+
+def test_a_duplicate_decision_id_is_counted_once(env: Env) -> None:
+    env.px.audit = AuditLog(
+        JsonlFile(env.rig.h.store.source, "audit.jsonl"),  # type: ignore[arg-type]
+        actor="human:tester",
+        decision_ids=[ids(1)[0]],
+    )
+    push(env, record=dataclasses.replace(env.record, decision_ids=ids(16)))
+    attempted, _ = audit_push(env)
+    assert attempted["decision_id"] == list(ids(16))
+
+
+def test_an_audit_value_error_becomes_a_cli_error_and_the_record_stays_pushing(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*a: Any, **k: Any) -> str:
+        raise ValueError("value does not fit")
+
+    monkeypatch.setattr(env.px.audit, "attempted", refuse)
+    with pytest.raises(CliError) as err:
+        push(env)
+    assert err.value.code == "internal" and row(env).state == "pushing"
+
+
+def test_a_credential_failure_after_the_record_went_pushing_returns_to_pending(
+    env: Env,
+) -> None:
+    def fail(url: str) -> Any:
+        raise CliError("push_failed", "credentials unavailable: the token variable is unset")
+
+    env.px.credentials = SimpleNamespace(for_url=fail)  # type: ignore[assignment]
+    with pytest.raises(CliError) as err:
+        push(env)
+    assert err.value.code == "push_failed"
+    after = row(env)
+    assert after.state == "pending" and after.clean_throwaway_id is None
+    assert env.built.clean_id in env.rig.wtctl.removed_ids
+    assert attention(env) == [("push_failed", env.record.id)]
+
+
+def test_a_failed_landed_compare_after_a_failed_push_leaves_the_record_pushing(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        env.forge,
+        "compare",
+        lambda *a, **k: Result(("forgectl",), 12, "", "", {"error": {"code": "network_error"}}),
+    )
+    use_fake(monkeypatch, FakeGit(env.sha, [env.base, "7" * 40], [REJECTED]))
+    with pytest.raises(CliError) as err:
+        push(env)
+    assert err.value.code == "lower_failed" and row(env).state == "pushing"
+    (out,) = [a for a in audit_push(env) if a["phase"] == "outcome"]
+    assert out["result"]["lower_code"] == "lower_failed"
+
+
+def test_a_push_the_hardened_git_refuses_at_push_time_is_unsent(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the read passes, then the checkout's config turns unacceptable: the module refuses the push
+    real = HardenedGit(env.px.gateway, checkout=env.built.clean_root, home=str(env.px.state.path))
+
+    class Lenient:
+        def run(self, *a: Any, **k: Any) -> Result:
+            return real.run(*a, **k)
+
+        def ls_remote(self, url: str, **kw: Any) -> Result:
+            plain_git(
+                env.world,
+                ["config", "url.https://elsewhere.invalid/.insteadOf", "x"],
+                cwd=Path(env.built.clean_root),
+            )
+            return Result(("git",), 0, f"{env.base}\trefs/heads/{env.record.head_ref}\n", "", None)
+
+        def push(self, *a: Any, **k: Any) -> Result:
+            return real.push(*a, **k)
+
+    monkeypatch.setattr(confirmpush, "open_git", lambda gateway, root, home: Lenient())
+    with pytest.raises(CliError) as err:
+        push(env)
+    assert err.value.code == "push_failed" and "not sent" in err.value.message
+    assert row(env).state == "pending"
+    assert bare_ref(env, env.bare, f"refs/heads/{env.record.head_ref}") == env.base
+
+
+def test_a_rejection_reason_is_built_from_the_porcelain_stdout_and_the_remote_lines(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_fake(monkeypatch, FakeGit(env.sha, [env.base, env.base], [REJECTED]))
+    with pytest.raises(CliError) as err:
+        push(env)
+    message = err.value.message
+    assert "[remote rejected] (hook declined)" in message and "remote: hook said no" in message
+    assert "hint:" not in message and "failed to push" not in message
+    assert "/remote.git" not in message  # the ``To`` line is not a reason
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "not a ref line\n",
+        f"{'a' * 40}\trefs/heads/feat/x\n{'b' * 40}\trefs/heads/feat/x\n",
+        f"{'a' * 40}\trefs/heads/feat/x\ngarbage\n",
+    ],
+)
+def test_an_unusable_ls_remote_answer_is_push_failed_not_a_missing_ref(
+    env: Env, monkeypatch: pytest.MonkeyPatch, stdout: str
+) -> None:
+    use_fake(monkeypatch, FakeGit(env.sha, [Result(("git",), 0, stdout, "", None)], []))
+    with pytest.raises(CliError) as err:
+        push(env)
+    assert err.value.code == "push_failed" and "not usable" in err.value.message
+
+
+def test_other_wellformed_lines_without_the_ref_are_still_an_absent_ref(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = Result(("git",), 0, f"{'a' * 40}\trefs/heads/a/refs/heads/feat/x\n", "", None)
+    use_fake(monkeypatch, FakeGit(env.sha, [other], []))
+    with pytest.raises(CliError) as err:
+        push(env)
+    assert err.value.reason == "remote_moved" and (err.value.details or {}).get("ref_missing")
+
+
+# ---- the PR lease before the network ---------------------------------------------------------
+
+
+def test_a_lease_lost_before_the_push_sends_nothing(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = use_fake(monkeypatch, FakeGit(env.sha, [env.base], [OK]))
+
+    def steal(*a: Any, **k: Any) -> str:
+        env.px.lease.release()
+        return "A" * 22
+
+    monkeypatch.setattr(env.px.audit, "attempted", steal)
+    with pytest.raises(CliError) as err:
+        push(env)
+    assert err.value.code == "lease_lost" and "push" not in [c[0] for c in fake.calls]
+    assert row(env).state == "pushing"
+
+
+def test_a_lease_lost_during_the_push_is_resumed_by_the_new_holder_without_a_second_push(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = use_fake(
+        monkeypatch,
+        FakeGit(env.sha, [env.base, env.sha], [OK], on_push=lambda: env.px.lease.release()),
+    )
+    with pytest.raises(CliError) as err:
+        push(env)
+    assert err.value.code == "lease_lost" and row(env).state == "pushing"
+    new = env.rig.lease()
+    try:
+        px = dataclasses.replace(env.px, lease=new)
+        assert confirmpush.resume_pushing(px, row(env), url=env.url) == env.sha
+    finally:
+        new.release()
+    assert row(env).state == "pushed"
+    assert [c[0] for c in fake.calls].count("push") == 1
+
+
+# ---- a push-time move is noted --------------------------------------------------------------
+
+
+def test_resume_notes_the_moved_head_with_the_return_to_pending(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    go_pushing(env, monkeypatch)
+    use_fake(monkeypatch, FakeGit(env.sha, ["9" * 40], []))
+    with pytest.raises(CliError):
+        resume(env, record=with_head(env, row(env)))
+    assert row(env).moved_head == "9" * 40
+    assert [a["head_sha"] for a in attention_of(env, "remote_moved")] == ["9" * 40]
+
+
+# ---- resume: audit outcomes and a refused checkout ------------------------------------------
+
+
+def resume_outcomes(env: Env) -> list[dict[str, Any]]:
+    return [a for a in audit_push(env) if a["phase"] == "outcome"]
+
+
+def test_resume_records_a_push_found_landed_as_an_ok_outcome(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    go_pushing(env, monkeypatch)
+    use_fake(monkeypatch, FakeGit(env.sha, [env.sha], []))
+    resume(env, record=with_head(env, row(env)))
+    last = resume_outcomes(env)[-1]
+    assert last["result"] == {"status": "ok", "exit_code": 0, "commit_sha": env.sha}
+    assert row(env).state == "pushed"  # the state change precedes the record
+
+
+@pytest.mark.parametrize("case", ["gone", "ref_missing", "diverged"])
+def test_resume_records_a_return_to_pending_as_a_refused_outcome(
+    env: Env, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    go_pushing(env, monkeypatch)
+    if case == "gone":
+        env.rig.wtctl.show_exit = 10
+    use_fake(
+        monkeypatch,
+        FakeGit(env.sha, [{"gone": env.base, "ref_missing": None}.get(case, "9" * 40)], []),
+    )
+    with pytest.raises(CliError):
+        resume(env, record=with_head(env, row(env)))
+    last = resume_outcomes(env)[-1]
+    assert last["result"]["status"] == "refused" and last["result"]["reason"] == "remote_moved"
+    assert last["result"]["exit_code"] == 20 and row(env).state == "pending"
+
+
+def test_resume_records_a_live_read_refusal_as_a_refused_outcome(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    go_pushing(env, monkeypatch)
+    env.forge.state = "closed"
+    use_fake(monkeypatch, FakeGit(env.sha, [env.base], []))
+    with pytest.raises(CliError):
+        resume(env, record=with_head(env, row(env)))
+    last = resume_outcomes(env)[-1]
+    assert last["result"]["status"] == "refused" and last["result"]["reason"] == "pr_closed"
+    assert last["phase"] == "outcome" and last["inputs"]["commit_sha"] == env.sha
+
+
+def test_resume_with_a_checkout_the_hardened_git_refuses_returns_to_pending(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    go_pushing(env, monkeypatch)
+    plain_git(
+        env.world,
+        ["config", "url.https://elsewhere.invalid/.insteadOf", "https://origin.invalid/"],
+        cwd=Path(env.built.clean_root),
+    )
+    with pytest.raises(CliError) as err:
+        resume(env, record=with_head(env, row(env)))
+    assert err.value.reason == "remote_moved" and (err.value.details or {}).get("cause") == "retry"
+    assert row(env).state == "pending"
+    assert bare_ref(env, env.bare, f"refs/heads/{env.record.head_ref}") == env.base

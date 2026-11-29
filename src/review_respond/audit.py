@@ -473,12 +473,14 @@ class AuditLog:
         )
 
     @staticmethod
-    def _ids(ids: Sequence[str]) -> list[str]:
+    def _ids(ids: Sequence[str], *, cap: bool = False) -> list[str]:
         found: list[str] = []
-        for item in _decision_ids(list(ids)):  # pyright: ignore[reportGeneralTypeIssues]
+        for item in ids:
             if item not in found:
                 found.append(item)
-        return found
+        if cap:
+            found = found[:MAX_DECISION_IDS]
+        return list(_decision_ids(found))  # pyright: ignore[reportGeneralTypeIssues, reportArgumentType]
 
     def close(self) -> None:
         self._file.close()
@@ -531,9 +533,9 @@ class AuditLog:
         result: Mapping[str, object] | None,
         decision_ids: Sequence[str],
     ) -> None:
-        ids = self._ids([*self._decision_ids, *decision_ids])
-        if len(ids) > MAX_DECISION_IDS:
-            raise ValueError("too many decision ids")
+        # distinct ids, the log's own first; a record that carries more than the schema allows
+        # keeps the first ones (a write must not fail for it: the push step writes after sending)
+        ids = self._ids([*self._decision_ids, *decision_ids], cap=True)
         merged = self._defaults | _check_fields(dict(inputs or {}), {}, _INPUT_CHECKS, "inputs")
         checked_result: dict[str, object] | None = None
         if result is not None:

@@ -48,11 +48,12 @@ from .confirmlive import (
 )
 from .detect import read_pr_facts
 from .errors import CliError
-from .gateway import GatewayError, Result
+from .gateway import GatewayError, Result, SpawnError
 from .hgit import HardenedGit, HardenedGitError
 from .output import sanitize_line
 from .pending import Record, get_record
 from .pushcreds import Auth, Credentials
+from .recordend import note_moved_in
 from .settings import check_throwaway_root
 from .store import Lease, StateDir, cas_update
 
@@ -138,7 +139,20 @@ def remote_head(git: Any, url: str, ref: str, auth: Auth) -> str | None:
     if not result.ok:
         why = "timed out" if result.timed_out else f"exit {result.returncode}"
         raise _push_failed(f"cannot read the remote: {why}")
-    return hgit.remote_ref_sha(hgit.parse_ls_remote(result.stdout), ref)
+    return _one_ref(result.stdout, ref)
+
+
+def _one_ref(stdout: str, ref: str) -> str | None:
+    """The sha of the one exact line; None only when the answer holds no line that could be a ref
+    (empty) or only well-formed lines of other refs (a pattern also matches ``.../refs/heads/<ref>``
+    tails). Output with a line that is not ``sha<TAB>refname``, or the ref twice, is unusable."""
+    lines = [ln for ln in stdout.split("\n") if ln.strip()]
+    refs = hgit.parse_ls_remote(stdout)
+    wanted = hgit.branch_ref(ref)
+    found = [sha for sha, name in refs if name == wanted]
+    if len(refs) != len(lines) or len(found) > 1:
+        raise _push_failed("cannot read the remote: the answer is not usable")
+    return found[0] if found else None
 
 
 # ---- record transitions -----------------------------------------------------------------------
@@ -168,10 +182,19 @@ def _to_pushing(px: PushCtx, record: Record, sha: str) -> None:
     _emit(px, record, "pending", "pushing", "push")
 
 
-def _to_pending(px: PushCtx, record: Record, reason: str, *, attention: bool = False) -> None:
+def _to_pending(
+    px: PushCtx,
+    record: Record,
+    reason: str,
+    *,
+    attention: bool = False,
+    moved_head: str | None = None,
+) -> None:
     """``pushing`` -> ``pending`` (a push that did not land and will not be repeated), with the
-    ``push_failed`` attention event in the same transaction when ``attention`` is set; then the
-    clean checkout is discarded (the next ``confirm`` builds a new commit from a new one)."""
+    ``push_failed`` attention event in the same transaction when ``attention`` is set, and the head
+    found on the remote noted as ``moved_head`` (``remote_moved`` attention, as ``check`` and step
+    2 do) when ``moved_head`` is given; then the clean checkout is discarded (the next ``confirm``
+    builds a new commit from a new one)."""
     now = _now(px)
     with px.lease.transaction() as conn:
         fresh = get_record(conn, record.id)
@@ -186,10 +209,18 @@ def _to_pending(px: PushCtx, record: Record, reason: str, *, attention: bool = F
         if attention:
             outbox.queue_attention(
                 conn, object_type="pending", object_id=fresh.id, reason="push_failed",
-                details={"pending_id": fresh.id, "comment_count": len(fresh.replies)}, now=now,
+                details={"pending_id": fresh.id, "comment_count": _failed_replies(fresh)}, now=now,
             )  # fmt: skip
+        if moved_head is not None:
+            after = get_record(conn, fresh.id)
+            assert after is not None
+            note_moved_in(conn, after, moved_head, now)
     _emit(px, record, "pushing", "pending", reason)
     _discard(px, record.id)
+
+
+def _failed_replies(record: Record) -> int:
+    return sum(1 for r in record.replies if r.status == "failed")
 
 
 def _discard(px: PushCtx, record_id: str) -> None:
@@ -262,10 +293,38 @@ def _outcome(
         result["lower_code"] = lower_code
     if landed_sha is not None:
         result["commit_sha"] = landed_sha
-    px.audit.outcome(
-        attempt, "push", record.pr, result, inputs=_inputs(record, sha),
-        decision_ids=record.decision_ids,
-    )  # fmt: skip
+    try:
+        px.audit.outcome(
+            attempt, "push", record.pr, result, inputs=_inputs(record, sha),
+            decision_ids=record.decision_ids,
+        )  # fmt: skip
+    except ValueError as exc:
+        raise _audit_refused(exc) from None
+
+
+def _audit_refused(exc: ValueError) -> CliError:
+    return CliError("internal", f"the audit record was refused: {str(exc)[:120]}")
+
+
+def _decided(
+    px: PushCtx, record: Record, sha: str, status: str, *, exit_code: int,
+    reason: str | None = None, landed_sha: str | None = None,
+) -> None:  # fmt: skip
+    """The outcome record of a ``resume_pushing`` that ends without a push of its own (a late push
+    found landed, or a return to ``pending``): one record with its own ``attempt_id``, written
+    after the state change."""
+    result: dict[str, object] = {"status": status, "exit_code": exit_code}
+    if reason is not None:
+        result["reason"] = reason
+    if landed_sha is not None:
+        result["commit_sha"] = landed_sha
+    try:
+        px.audit.decision(
+            "push", record.pr, result, inputs=_inputs(record, sha),
+            decision_ids=record.decision_ids,
+        )  # fmt: skip
+    except ValueError as exc:
+        raise _audit_refused(exc) from None
 
 
 # ---- the checkout -----------------------------------------------------------------------------
@@ -376,9 +435,12 @@ def _attempt(
 ) -> str:
     """The audited push of a ``pushing`` record: the attempt record first, the remote check (fresh
     path), the push, and what follows each way it can end."""
-    attempt = px.audit.attempted(
-        "push", record.pr, inputs=_inputs(record, sha), decision_ids=record.decision_ids
-    )
+    try:
+        attempt = px.audit.attempted(
+            "push", record.pr, inputs=_inputs(record, sha), decision_ids=record.decision_ids
+        )
+    except ValueError as exc:
+        raise _audit_refused(exc) from None
 
     def out(status: str, code: int | None, **kw: Any) -> None:
         _outcome(px, attempt, record, sha, status, exit_code=code, **kw)
@@ -389,7 +451,8 @@ def _attempt(
         return failure
 
     def moved(**details: Any) -> CliError:
-        _to_pending(px, record, "remote_moved")
+        head = details.get("head_sha")
+        _to_pending(px, record, "remote_moved", moved_head=head if isinstance(head, str) else None)
         out("refused", 20, reason="remote_moved")
         return _moved("the PR's head ref moved before the push", **details)
 
@@ -402,14 +465,20 @@ def _attempt(
             raise moved(ref_missing=True)
         if remote != record.head_sha:
             raise moved(head_sha=remote)
+    _lease_check(px)  # the network call is the one thing a lost lease must never reach
     try:
         result = git.push(
             url, record.head_ref, auth_header=auth.header, ssh_auth_sock=auth.ssh_auth_sock,
             max_output=MAX_PUSH_OUTPUT,
         )  # fmt: skip
-    except (HardenedGitError, GatewayError, OSError) as exc:
+    except (HardenedGitError, SpawnError) as exc:
+        # refused before git ran, or git could not be started: nothing was sent
         why = _text(auth, str(exc) if isinstance(exc, HardenedGitError) else type(exc).__name__)
         raise unsent(_push_failed(f"the push was not sent: {why}"), "push_not_sent") from None
+    except (GatewayError, OSError):
+        # the process may have started (a failed spawn hook, a read error, the group killed):
+        # nothing is assumed, the remote decides
+        return _after_failed_push(px, record, sha, git, url, auth, None, out, moved)
     if result.ok:
         record_pushed(px.lease, px.log, record, sha, from_state="pushing", reason="pushed")
         out("ok", 0, landed_sha=sha)
@@ -417,6 +486,26 @@ def _attempt(
     if result.timed_out or result.overflow or result.returncode < 0:
         raise _unknown(px, out, "the push did not finish")
     return _after_failed_push(px, record, sha, git, url, auth, result, out, moved)
+
+
+def _rejection(auth: Auth, result: Result) -> str:
+    """Why the host refused: the ``!`` lines of ``push --porcelain`` (stdout, where git puts the
+    reason) and stderr without git's own ``hint:`` and ``error: failed to push`` lines, which
+    carry the ``remote:`` lines of the host's hook output."""
+    lines = [ln for ln in result.stdout.split("\n") if ln.startswith("!")]
+    lines += [
+        ln
+        for ln in result.stderr.split("\n")
+        if not ln.startswith(("hint:", "error: failed to push"))
+    ]
+    return _text(auth, "\n".join(lines))
+
+
+def _lease_check(px: PushCtx) -> None:
+    """The PR lease must still be ours right before a network call that cannot be taken back."""
+    if px.lease.lost:
+        raise CliError("lease_lost", "the PR lease was lost; this command stops without pushing")
+    px.lease.renew()
 
 
 def _landed(px: PushCtx, record: Record, remote: str | None) -> str | None:
@@ -436,10 +525,11 @@ def _unknown(px: PushCtx, out: Any, why: str) -> CliError:
 
 
 def _after_failed_push(
-    px: PushCtx, record: Record, sha: str, git: Any, url: str, auth: Auth, result: Result,
+    px: PushCtx, record: Record, sha: str, git: Any, url: str, auth: Auth, result: Result | None,
     out: Any, moved: Any,
 ) -> str:  # fmt: skip
-    """The push exited non-zero. Read the remote again before concluding anything."""
+    """The push exited non-zero (``result``), or was cut short after it may have started
+    (``result`` None). Read the remote again before concluding anything."""
     try:
         remote = remote_head(git, url, record.head_ref, auth)
     except CliError:
@@ -453,8 +543,10 @@ def _after_failed_push(
         record_pushed(px.lease, px.log, record, found, from_state="pushing", reason="landed")
         out("ok", 0, landed_sha=found)
         return found
+    if result is None:
+        raise _unknown(px, out, "the push was cut short")
     if remote == record.head_sha:
-        reason = _text(auth, result.stderr or result.stdout) or f"exit {result.returncode}"
+        reason = _rejection(auth, result) or f"exit {result.returncode}"
         error = _push_failed(f"the host refused the push: {reason}")
         _to_pending(px, record, "push_failed", attention=True)
         out("failed", 12, lower_code="push_failed")
@@ -495,34 +587,58 @@ def resume_pushing(px: PushCtx, record: Record, *, url: str) -> str:
         raise CliError("internal", "resume_pushing needs a pushing record with a commit")
     newest = record.commit_shas[-1]
     auth = px.credentials.for_url(url)
-    root = clean_root_of(px, record)
+    git = _kept_checkout(px, record, newest)
 
     def retry(**details: Any) -> CliError:
-        _to_pending(px, record, "remote_moved")
+        head = details.get("head_sha")
+        _to_pending(px, record, "remote_moved", moved_head=head if isinstance(head, str) else None)
+        _decided(px, record, newest, "refused", exit_code=20, reason="remote_moved")
         return _moved("the remote moved, or the commit cannot be pushed any more", **details)
 
-    with _any_git(px, root) as git:
-        remote = remote_head(git, url, record.head_ref, auth)
-        found = _landed(px, record, remote)
-        if found is not None:
-            record_pushed(px.lease, px.log, record, found, from_state="pushing", reason="landed")
-            return found
-        if remote is None:
-            raise retry(ref_missing=True)
-        if remote != record.head_sha:
-            raise retry(head_sha=remote)
-        # nothing landed yet: push the commit this record named, if the checkout still holds it
-        if root is None or _head_is(git, newest) is False:
-            raise retry(cause="retry")
-        refusal = _live_refusal(px, record, url, auth)
-        if refusal is not None:
-            _to_pending(px, record, "resume_refused")
-            raise refusal
-        return _attempt(px, record, newest, git, url, auth, check_remote=False)
+    remote: str | None = None
+    if git is not None:
+        try:
+            remote = remote_head(git, url, record.head_ref, auth)
+        except CliError as exc:
+            if not _config_refused(exc):
+                raise
+            git = None  # the checkout's config is refused for a network command: as if gone
+    if git is None:
+        with _any_git(px, None) as probe:
+            remote = remote_head(probe, url, record.head_ref, auth)
+    found = _landed(px, record, remote)
+    if found is not None:
+        record_pushed(px.lease, px.log, record, found, from_state="pushing", reason="landed")
+        _decided(px, record, newest, "ok", exit_code=0, landed_sha=found)
+        return found
+    if remote is None:
+        raise retry(ref_missing=True)
+    if remote != record.head_sha:
+        raise retry(head_sha=remote)
+    # nothing landed yet: push the commit this record named, if the checkout still holds it
+    if git is None:
+        raise retry(cause="retry")
+    refusal = _live_refusal(px, record, url, auth)
+    if refusal is not None:
+        _to_pending(px, record, "resume_refused")
+        _decided(px, record, newest, "refused", exit_code=refusal.exit_code, reason=refusal.reason)
+        raise refusal
+    return _attempt(px, record, newest, git, url, auth, check_remote=False)
 
 
-def _head_is(git: Any, sha: str) -> bool:
+def _kept_checkout(px: PushCtx, record: Record, sha: str) -> HardenedGit | None:
+    """The hardened git of the record's clean checkout when it exists, can be opened and its HEAD
+    is ``sha``; None otherwise (gone, foreign, another commit)."""
+    root = clean_root_of(px, record)
+    if root is None:
+        return None
     try:
-        return rev_oid(git, "HEAD") == sha
+        git = _checkout_git(px, root)
+        return git if rev_oid(git, "HEAD") == sha else None
     except CliError:
-        return False
+        return None
+
+
+def _config_refused(error: CliError) -> bool:
+    """A remote read the hardened git refused because of the checkout's repository config."""
+    return "repository config" in error.message

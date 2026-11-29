@@ -675,12 +675,13 @@ sanitize_message(m):
 
 ### Push
 
-The URL is `fetch_url` from `wtctl locate --json`. A repository config with `url.*.insteadOf` or `pushInsteadOf` (indeed any key outside the allowlist in Hardened git) is refused for a network command by the hardened-git module itself, so no separate pre-check is needed: every ls-remote and push goes through `HardenedGit.ls_remote` and `HardenedGit.push`. The refspec is `HEAD:refs/heads/<head ref>`, always the full ref name. The push is `push --porcelain --no-verify`, never forced and never to a remote name. Credentials per host (matched on the URL's host name, case folded, port ignored) come from `hosts.<host>.token_env` (read from the process environment) or, when that is not set, `token_command` (an argv list run without a shell, asked once per host and per command, 30 s limit, one line of stdout, at most 4 KiB), and go only as one URL-scoped `http.<scheme>://<host>/.extraHeader` through `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` in the hardened environment (never in argv): `Authorization: Basic <base64 of x-access-token:<token>>`. A configured host whose token is unset, empty, longer than 4 KiB, not printable ASCII, or whose command fails exits 12 `push_failed` before anything is sent (no message names a token; every text a host produced is scrubbed of the secrets, sanitized and cut to 300 characters). A host with no entry is read and pushed to anonymously; a local path has no credentials; an ssh URL uses `SSH_AUTH_SOCK` with `BatchMode` and never a token. `confirm --dry-run` makes the same reads with the same credentials.
+The URL is `fetch_url` from `wtctl locate --json`. A repository config with `url.*.insteadOf` or `pushInsteadOf` (indeed any key outside the allowlist in Hardened git) is refused for a network command by the hardened-git module itself, so no separate pre-check is needed: every ls-remote and push goes through `HardenedGit.ls_remote` and `HardenedGit.push`. The refspec is `HEAD:refs/heads/<head ref>`, always the full ref name. The push is `push --porcelain --no-verify`, never forced and never to a remote name. Credentials per host (matched on the URL's host name, case folded, a trailing root dot removed, port ignored: a `hosts` key written `host:port` is the host `host`; two keys that differ only by port resolve to the first in sorted order) come from `hosts.<host>.token_env` (read from the process environment) or, when that is not set, `token_command` (an argv list run without a shell, asked once per host and per command, 30 s limit, one line of stdout, at most 4 KiB), and go only as one URL-scoped `http.<scheme>://<host>/.extraHeader` through `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` in the hardened environment (never in argv): `Authorization: Basic <base64 of x-access-token:<token>>`. A configured host whose token is unset, empty, longer than 4 KiB, not printable ASCII, or whose command fails exits 12 `push_failed` before anything is sent (no message names a token; every text a host produced is scrubbed of the secrets, sanitized and cut to 300 characters). A host with no entry is read and pushed to anonymously; a local path has no credentials; an ssh URL uses `SSH_AUTH_SOCK` with `BatchMode` and never a token. `confirm --dry-run` makes the same reads with the same credentials.
 
 ```text
 remote_head(url, ref):
   out = ls-remote <url> refs/heads/<ref>
-  the sha of the one line whose refname column is exactly refs/heads/<ref>; no such line: absent   # other lines are ignored
+  the sha of the one line whose refname column is exactly refs/heads/<ref>; absent when the answer is empty or holds only well-formed lines of other refs (a pattern also matches `.../refs/heads/<ref>` tails)
+  a line that is not `sha<TAB>refname`, or the ref twice: exit 12 push_failed, the record unchanged   # never read as absent
 landed(record, remote):
   remote in record.commit_shas, or
   forgectl compare <pr> --no-diff --from <s> --to <remote> is ahead or identical for some s in commit_shas
@@ -692,25 +693,26 @@ push(record):            # step 6 made a new commit in the clean checkout
   the checkout's HEAD must be that sha (else -> pending, 12 lower_failed); credentials are resolved (a failure: -> pending, 12 push_failed)
   audit `attempted` record (a failed append sends nothing; the record stays pushing for resume_pushing)
   remote = remote_head(url, head_ref)
-  if remote is absent or remote != head_sha: -> pending, exit 20 remote_moved (details.ref_missing when absent)
+  if remote is absent or remote != head_sha: -> pending, exit 20 remote_moved (details.ref_missing when absent), with the head found stored as moved_head and post-attention remote_moved queued (once per head) in the same transaction
+  the PR lease is renewed right before the push (a lost lease: exit 1 lease_lost, nothing sent, the record stays pushing)
   out = push --porcelain --no-verify <url> HEAD:refs/heads/<head_ref>
   ok: -> pushed (commit_sha = this sha, lineage switch); continue at Replies
   else: remote = remote_head again
      landed(record, remote): -> pushed (commit_sha = remote's match)
-     remote == head_sha: -> pending, exit 12 push_failed (host reason), post-attention push_failed
-     otherwise: -> pending, exit 20 remote_moved
+     remote == head_sha: -> pending, exit 12 push_failed (host reason from the `!` lines of the porcelain output and the host's `remote:` lines), post-attention push_failed (comment_count: the failed replies)
+     otherwise: -> pending, exit 20 remote_moved (the head is noted as above)
      remote unreadable: the record stays pushing; exit 12 outcome_unknown
-  a failed ls-remote before the push, or a push the module refuses before it runs: nothing was sent: -> pending, exit 12 push_failed, post-attention push_failed
-  a timeout or a kill leaves the record pushing; the command exits 12 outcome_unknown
+  a failed ls-remote before the push, or a push the module refuses before it runs (or git cannot be started): nothing was sent: -> pending, exit 12 push_failed, post-attention push_failed
+  a timeout, a kill, or any other failure once the push may have started (a read error, a failed spawn hook) is re-read like a failed push; when nothing landed the record stays pushing and the command exits 12 outcome_unknown
   every way out of -> pending removes the clean checkout; a -> pushed keeps it for Cleanup
-  the audit outcome record (action push, the same attempt_id) follows the state change; its result carries status ok, refused (reason remote_moved) or failed (exit_code 12, lower_code push_failed or outcome_unknown)
+  the audit outcome record (action push, the same attempt_id) follows the state change; its result carries status ok, refused (reason remote_moved) or failed (exit_code 12, lower_code push_failed, outcome_unknown or lower_failed)
 resume_pushing(record):
   remote = remote_head(url, head_ref)
   landed(record, remote): -> pushed, continue at Replies
   remote == head_sha:     # nothing landed yet
-     the clean checkout exists and its HEAD (rev-parse) is the newest of commit_shas:
+     the clean checkout exists, the hardened git accepts it (a repository config key outside the allowlist counts as gone) and its HEAD (rev-parse) is the newest of commit_shas:
         first the live reads of Confirm order step 2 (closed or merged: pr_closed; a fork or the default branch: ineligible; another head ref: remote_moved):
-        a refusal -> pending (the next check closes a closed PR), a failed read: exit 12, record stays pushing
+        a refusal -> pending (the next check closes a closed PR; an outcome record with the refusal reason), a failed read: exit 12, record stays pushing
         then push it (as push, without the CAS and without a second read of the remote: the push is fast-forward only, so a head that moved in between is rejected and classified by the re-read)
         a failed ls-remote or read here leaves the record pushing
      else: -> pending, exit 20 remote_moved (details.cause: retry)   # the next confirm runs the full order
@@ -718,7 +720,7 @@ resume_pushing(record):
   else: -> pending, exit 20 remote_moved
 ```
 
-The audit records of `push` carry the `decision_id` values the `pre-push` hooks gave (stored on the record at step 3), with the command's own `--decision-id` values. A resume on a terminal without `--yes` asks the question of step 1 again; `--expect` applies. `resume_pushing` never rebuilds a commit: it recognizes any commit sha this record ever tried, so a late-landing first push is recognized, and when nothing landed and the clean checkout is gone the record returns to `pending` and the next `confirm` makes a new commit from a new clean checkout. Every network git call (`ls-remote`, `push`) has a wall-clock limit of 120 seconds (a constant, not a config key); a timed-out `ls-remote` exits 12 `push_failed` with the record unchanged.
+The audit records of `push` carry the `decision_id` values the `pre-push` hooks gave (stored on the record at step 3), with the command's own `--decision-id` values (distinct values only; a record that would carry more than 16 keeps the first 16). `resume_pushing` ends with its own outcome record (action `push`, a fresh `attempt_id`, written after the state change): status ok with `commit_sha` of the commit found landed (the record is then `pushed`), or status refused with the reason and exit code 20 for every return to `pending` (`remote_moved`, or the refusal of the live reads); a push it makes itself has the `attempted` and outcome pair as above. A resume on a terminal without `--yes` asks the question of step 1 again; `--expect` applies. `resume_pushing` never rebuilds a commit: it recognizes any commit sha this record ever tried, so a late-landing first push is recognized, and when nothing landed and the clean checkout is gone the record returns to `pending` and the next `confirm` makes a new commit from a new clean checkout. Every network git call (`ls-remote`, `push`) has a wall-clock limit of 120 seconds (a constant, not a config key); a timed-out `ls-remote` exits 12 `push_failed`: with the record unchanged in step 2 and in `resume_pushing`, and on the fresh path (after the record went `pushing`) back to `pending` with the `push_failed` attention event and the clean checkout removed.
 
 ### Replies
 

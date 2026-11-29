@@ -49,6 +49,12 @@ class Auth:
         return text
 
 
+def _bare_host(name: str) -> str:
+    """A configured host key without its ``:port``, case folded."""
+    head, sep, tail = name.rpartition(":")
+    return (head if sep and tail.isdigit() else name).casefold()
+
+
 def _failed(why: str) -> CliError:
     return CliError("push_failed", f"credentials unavailable: {why}")
 
@@ -66,7 +72,11 @@ class Credentials:
         self, gateway: Any, hosts: Mapping[str, HostCredential], environ: Mapping[str, str]
     ) -> None:
         self._gateway = gateway
-        self._hosts = {name.casefold(): cred for name, cred in hosts.items()}
+        # keyed by hostname: a ``host:port`` key loses its port (the port is ignored); two keys
+        # that differ only by port resolve deterministically, the first in sorted order wins
+        self._hosts: dict[str, HostCredential] = {}
+        for name in sorted(hosts, key=str.casefold):
+            self._hosts.setdefault(_bare_host(name), hosts[name])
         self._environ = environ
         self._cache: dict[str, str] = {}
 
@@ -79,7 +89,8 @@ class Credentials:
             return Auth(ssh_auth_sock=self._environ.get("SSH_AUTH_SOCK") or None)
         if scheme != "https":
             return Auth()
-        host = (urlsplit(url).hostname or "").casefold()
+        # a fully qualified name with its root dot is the same host
+        host = (urlsplit(url).hostname or "").casefold().removesuffix(".")
         cred = self._hosts.get(host)
         if cred is None or (cred.token_env is None and cred.token_command is None):
             return Auth()

@@ -154,23 +154,28 @@ def note_moved(lease: Lease, record_id: str, head_sha: str) -> bool:
     with lease.transaction() as conn:
         rec = get_record(conn, record_id)
         assert rec is not None
-        if (
-            rec.state != "pending"
-            or rec.diff_sha256 is None
-            or head_sha in (rec.head_sha, rec.moved_head, *rec.commit_shas)
-        ):
-            return False
-        stored = cas_update(
-            conn, "records", "id", rec.id, rec.rev, {"moved_head": head_sha},
-            where={"state": "pending"},
+        return note_moved_in(conn, rec, head_sha, float(store.clock.now().timestamp()))
+
+
+def note_moved_in(conn: sqlite3.Connection, rec: Record, head_sha: str, now: float) -> bool:
+    """``note_moved`` inside a transaction the caller holds (``rec`` read in it): the push step
+    returns a record to ``pending`` and notes the head it found in that same transaction."""
+    if (
+        rec.state != "pending"
+        or rec.diff_sha256 is None
+        or head_sha in (rec.head_sha, rec.moved_head, *rec.commit_shas)
+    ):
+        return False
+    stored = cas_update(
+        conn, "records", "id", rec.id, rec.rev, {"moved_head": head_sha},
+        where={"state": "pending"},
+    )  # fmt: skip
+    if stored:
+        outbox.queue_attention(
+            conn, object_type="pending", object_id=rec.id, reason="remote_moved",
+            details={"pending_id": rec.id, "head_sha": head_sha}, now=now,
         )  # fmt: skip
-        if stored:
-            outbox.queue_attention(
-                conn, object_type="pending", object_id=rec.id, reason="remote_moved",
-                details={"pending_id": rec.id, "head_sha": head_sha},
-                now=float(store.clock.now().timestamp()),
-            )  # fmt: skip
-        return stored
+    return stored
 
 
 def _cleanup(cleanup: _Cleanup, lease: Lease, pr: str, log: Any) -> None:
