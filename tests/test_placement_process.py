@@ -276,9 +276,9 @@ def test_both_placements_run_the_job_to_the_same_end(
     eventually(lambda: gone(pid), what="the job process to end")
     jobs.reap()
     row = sc.round()
-    # a valid artifact is where the round stops after the stored diff: the record is #29's
-    assert (row["state"], row["agent_id"], row["counted"]) == ("running", FORK, 1)
-    assert sc.comment_states()[C1] == "delivered"
+    # a valid artifact ends in the pending record, the comments handled
+    assert (row["state"], row["agent_id"], row["counted"]) == ("pending", FORK, 1)
+    assert sc.comment_states()[C1] == "handled"
     assert sc.temp_files() == []
     assert sql(world, "SELECT key FROM leases WHERE key LIKE 'round:%'") == []  # released
     names = [(c.tool, c.command) for c in sc.calls()]
@@ -292,6 +292,7 @@ def test_both_placements_run_the_job_to_the_same_end(
         ("wtctl", "create"),
         ("wtctl", "extract"),
         ("wtctl", "remove"),
+        ("wtctl", "label add"),
     ]
     if jobs.how == "detached":
         assert row["detached_started_at"] is not None and row["job_id"] is None
