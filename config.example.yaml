@@ -106,7 +106,7 @@ retention:
   records: 30d             # prune age
 
 cron:
-  env_file: null           # sourced before check in the cron line, for example ~/.config/review-respond/env
+  env_file: null           # absolute path, sourced before check in the cron line, for example /home/you/.config/review-respond/env
 
 # Hooks: pre-round and pre-push may veto (non-zero exit) or escalate (exit 13); the post
 # hooks cannot veto. Each entry: cmd (run with sh -c), timeout (a duration or seconds,

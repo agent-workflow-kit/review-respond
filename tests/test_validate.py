@@ -17,6 +17,7 @@ from review_respond.gateway import Gateway
 
 from .harness import schemas
 from .harness.plugin import World
+from .harness.sandboxfake import script_kinds
 
 SECRET = "s3cr3t-token-VALUE-0123"
 SIBLINGS = ("forgectl", "agent-spawn", "pr-comment", "wtctl", "jobsctl", "claude-session")
@@ -32,6 +33,12 @@ def stub(world: World, name: str, body: str) -> Path:
 
 def stub_version(world: World, name: str, text: str, code: int = 0) -> None:
     stub(world, name, f"echo '{text}'\nexit {code}")
+
+
+@pytest.fixture(autouse=True)
+def working_sandbox(world: World) -> None:
+    """claude-session reports a working sandbox for the `respond` kind."""
+    script_kinds(world.fakes)
 
 
 @pytest.fixture(autouse=True)
@@ -75,7 +82,9 @@ def state_path(world: World) -> Path:
 def test_all_checks_pass(world: World, capsys: pytest.CaptureFixture[str], golden: Any) -> None:
     code, doc, _, err = run(capsys)
     assert code == 0 and doc["ok"] is True and err == ""
-    assert [c["name"] for c in doc["checks"]] == ["config", "state", "dependencies", "credentials"]
+    assert [c["name"] for c in doc["checks"]] == [
+        "config", "state", "dependencies", "sandbox", "cron_path", "credentials",
+    ]  # fmt: skip
     assert all(c["ok"] and c["code"] is None for c in doc["checks"])
     assert doc["warnings"] == []
     golden.check("cli/validate-ok", doc, "review-respond/cli/validate.json")
@@ -86,8 +95,9 @@ def test_only_version_is_asked_of_each_sibling(
 ) -> None:
     run(capsys)
     calls = [c for tool in SIBLINGS for c in world.fakes.calls(tool)]
-    assert sorted(c.tool for c in calls) == sorted(SIBLINGS)
-    assert all(c.outcome == "version" for c in calls)
+    # one `--version` each, and claude-session is also asked `kinds` for the sandbox probe
+    assert sorted(c.tool for c in calls if c.outcome == "version") == sorted(SIBLINGS)
+    assert [c.command for c in calls if c.outcome != "version"] == ["kinds"]
 
 
 def test_nothing_is_created(world: World, capsys: pytest.CaptureFixture[str]) -> None:
@@ -493,7 +503,7 @@ def test_config_error_does_not_hide_a_bad_dependency(
     path = config(tmp_path, "max_rounds: 0\n")
     code, doc, _, _ = run(capsys, "--config", str(path))
     assert code == 12
-    assert [c["ok"] for c in doc["checks"]] == [False, True, False, True]
+    assert [c["ok"] for c in doc["checks"]] == [False, True, False, True, True, True]
 
 
 # ---- credentials --------------------------------------------------------------------------
@@ -616,7 +626,10 @@ def test_validate_sends_nothing_to_a_forge(
     path = hosts_config(tmp_path, "  github.com:\n    token_env: RR_TEST_TOKEN\n")
     run(capsys, "--config", str(path))
     for tool in SIBLINGS:
-        assert all(c.outcome == "version" for c in world.fakes.calls(tool))
+        allowed = {"version", "matched"} if tool == "claude-session" else {"version"}
+        assert {c.outcome for c in world.fakes.calls(tool)} <= allowed
+    asked = [c.command for c in world.fakes.calls("claude-session") if c.outcome != "version"]
+    assert asked == ["kinds"]
 
 
 # ---- state --------------------------------------------------------------------------------

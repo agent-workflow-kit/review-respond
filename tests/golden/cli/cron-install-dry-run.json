@@ -1,0 +1,12 @@
+{
+  "action": "install",
+  "block": [
+    "# review-respond managed v1 every=5m",
+    "PATH=<ROOT>/bin:/usr/local/bin:/usr/bin:/bin",
+    "*/5 * * * * XDG_CONFIG_HOME='<ROOT>/xdg/config' XDG_STATE_HOME='<ROOT>/xdg/state' '<ROOT>/bin/review-respond' check --quiet",
+    "# review-respond managed end"
+  ],
+  "changed": true,
+  "dry_run": true,
+  "replaced": false
+}

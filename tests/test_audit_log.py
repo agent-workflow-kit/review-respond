@@ -25,6 +25,7 @@ from review_respond.store import StateDir, Store, open_state_dir
 from tests.harness import schemas
 from tests.harness.clock import FakeClock
 from tests.harness.plugin import World
+from tests.harness.sandboxfake import script_kinds
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFS = json.loads((ROOT / "schemas" / "defs.json").read_text())["$defs"]
@@ -551,6 +552,7 @@ def test_config_warnings_are_logged_even_under_quiet(
 
 def test_dry_run_and_validate_write_no_log(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("REVIEW_RESPOND_NOT_A_THING", "1")
+    script_kinds(world.fakes)  # validate asks claude-session about the sandbox
     main(["check", "--dry-run"])
     main(["validate"])
     assert not _state_path(world).exists()
