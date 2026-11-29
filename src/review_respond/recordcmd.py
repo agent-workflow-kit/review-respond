@@ -13,8 +13,8 @@ does not. Each command writes one ``audit.jsonl`` decision record (ok, noop or r
 
 Seams owned by later issues:
 
-- TODO(#31): ``_end_pending`` is the transaction of ``end_record(rejected)``; ``end_record``
-  replaces it (and adds ``Cleanup.run_pr`` after it). Until then ``check`` removes the throwaways.
+- ``reject`` ends the record through ``recordend.end_record`` (which settles the round and runs
+  ``Cleanup.run_pr``); the redo is a second transaction, idempotent through ``redone_at``.
 - TODO(#37): ``post-confirm`` is queued by ``finish_pushed``'s transaction.
 """
 
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 from dataclasses import dataclass
 from typing import Final
@@ -30,7 +31,9 @@ from . import lineage
 from .actor import is_automatic
 from .artifact import MAX_COMMIT_MESSAGE_BYTES, commit_message_problem, reply_problem
 from .audit import AuditLog, LogWriter
+from .cleanup import Cleanup
 from .errors import CliError
+from .gateway import Gateway, Wtctl
 from .handled import HandledSet
 from .output import Context, Outcome, sanitize_line
 from .pending import (
@@ -42,10 +45,12 @@ from .pending import (
     resolve_record_id,
     sha256_hex,
 )
+from .recordend import end_record
 from .recordstate import Do, Noop, Refuse, dispatch
 from .rounds import Rounds
 from .store import Lease, Store, cas_update, pr_digest, pr_lease_key
 from .textin import read_text_arg
+from .validate import child_env
 
 PR_LEASE_WAIT: Final = 30.0
 OPEN_REPLY_STATUSES: Final = ("pending", "failed", "unknown")
@@ -162,21 +167,6 @@ def _redoable(conn: sqlite3.Connection, record: Record) -> int:
     )
 
 
-def _end_pending(
-    lease: Lease, conn: sqlite3.Connection, record: Record, rounds: Rounds, *, redo: bool
-) -> None:
-    """One transaction: the record ``rejected``, the round ``rejected`` (and with ``redo`` the
-    redo of the round's comments)."""
-    now = lease.store.clock.now().timestamp()
-    changes: dict[str, object] = {"state": "rejected", "ended_at": now}
-    if redo:
-        changes["redone_at"] = now
-    if not cas_update(conn, "records", "id", record.id, record.rev, changes,
-                      where={"state": "pending"}):  # fmt: skip
-        raise CliError("internal", "the pending record changed under the lease")
-    rounds.settle_pending(conn, record.round, "rejected")
-
-
 def _reject_payload(
     record: Record, state: str, *, dry_run: bool, redo: bool, count: int, noop: bool
 ) -> Outcome:
@@ -230,21 +220,38 @@ def handle_reject(ctx: Context, args: argparse.Namespace) -> Outcome:
     return _reject_payload(record, shown, dry_run=False, redo=redo, count=count, noop=False)
 
 
+def _cleaner(ctx: Context, store: Store) -> Cleanup:
+    settings = ctx.settings
+    if settings is None:
+        raise CliError("internal", "reject ran without a config")
+    tokens = {c.token_env for c in settings.hosts.values() if c.token_env}
+    return Cleanup(store, Wtctl(Gateway(child_env(dict(os.environ), tokens))), ctx.log)
+
+
 def _apply_reject(ctx: Context, lease: Lease, record: Record, action: str, redo: bool) -> int:
-    rounds = Rounds(lease, log=ctx.log)
+    """``reject``: ``end_record`` ends the record and settles the round in one transaction (and
+    runs ``Cleanup.run_pr``); the redo and ``redone_at`` follow in a second one, so a crash
+    between them leaves a ``rejected`` record that ``reject --redo`` redoes once."""
+    if action != "redo_once":
+        ended = end_record(
+            lease, record.id, "rejected", log=ctx.log, cleanup=_cleaner(ctx, lease.store)
+        )
+        if not ended.changed:
+            raise CliError("internal", "the pending record changed under the lease")
+    if not redo and action != "redo_once":
+        return 0
     with lease.transaction() as conn:
-        current = _fresh(conn, record)
-        if action == "redo_once":  # a rejected or expired record: only the redo is left to do
-            now = lease.store.clock.now().timestamp()
-            if not cas_update(conn, "records", "id", record.id, current.rev, {"redone_at": now}):
-                raise CliError("internal", "the pending record changed under the lease")
-        else:
-            _end_pending(lease, conn, current, rounds, redo=redo)
-        count = len(HandledSet(lease).redo(record.pr, record.round, conn=conn)) if redo else 0
+        current = get_record(conn, record.id)
+        if current is None or current.state != (
+            "rejected" if action != "redo_once" else record.state
+        ):
+            raise CliError("internal", "the pending record changed under the lease")
+        now = lease.store.clock.now().timestamp()
+        if not cas_update(conn, "records", "id", record.id, current.rev, {"redone_at": now}):
+            raise CliError("internal", "the pending record changed under the lease")
+        count = len(HandledSet(lease).redo(record.pr, record.round, conn=conn))
     if action == "redo_once":
         _move_event(ctx.log, record, record.state, "redo")
-    else:
-        _move_event(ctx.log, record, "rejected", "rejected")
     return count
 
 
