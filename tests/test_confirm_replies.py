@@ -7,6 +7,7 @@ reaches a real forge: ``pr-comment`` and ``forgectl`` are the scripted fakes in
 # ruff: noqa: F811
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from review_respond.errors import CliError
 from review_respond.handled import body_digest
 from tests.harness import builders
 from tests.harness.plugin import World
-from tests.test_check import PR7, PR8, agent_spawn, sql, write_config  # noqa: F401  (autouse)
+from tests.test_check import PR7, PR8, agent_spawn, run, sql, write_config  # noqa: F401  (autouse)
 from tests.test_confirm import (  # noqa: F401  (the autouse fixtures)
     HUMAN,
     _no_cleanup,
@@ -34,6 +35,8 @@ from tests.test_confirm import (  # noqa: F401  (the autouse fixtures)
     script_pr,
     script_reply,
 )
+from tests.test_confirm_push import FakeGit
+from tests.test_confirm_push_cli import SHA, cfg, prepare, wire  # noqa: F401  (cfg: fixture)
 from tests.test_record_commands import C2, audit_lines, log_lines, set_state
 from tests.test_rounds_cli import C1, Harness, config, seeded, state  # noqa: F401
 
@@ -688,18 +691,24 @@ def test_an_unsafe_stored_reply_is_refused_at_step_1_before_any_commit_or_push(
     assert fc(world, "wtctl") == [] and fc(world, "git") == [] and posts(world) == []
 
 
-def test_resume_pushing_refuses_an_unsafe_stored_reply_before_it_pushes(
-    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
-) -> None:
-    rid = arm(world, seeded)
-    sql(world, "UPDATE records SET commit_shas = ?, commit_sha = ? WHERE id = ?",
-        f'["{"1" * 40}"]', "1" * 40, rid)  # fmt: skip
+@pytest.mark.fakes_may_remain
+def test_resume_pushing_recognizes_a_landed_push_despite_an_unsafe_stored_reply(
+    world: World, capsys: pytest.CaptureFixture[str], cfg: Path, seeded: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    rid = prepare(world, seeded)
     set_state(world, rid, "pushing")
+    sql(world, "UPDATE records SET commit_shas = ? WHERE id = ?", json.dumps([SHA]), rid)
     sql(world, "UPDATE record_replies SET dedupe_key = 'respond:rp-aaaaaaaa:0' WHERE position = 0")
-    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
-    assert code == 12 and doc["error"]["code"] == "state_unsafe"
-    assert rec(seeded, rid).state == "pushing"
-    assert fc(world, "git") == [] and fc(world, "wtctl") == [] and posts(world) == []
+    fake = FakeGit(SHA, [SHA], [])  # the remote shows our commit: the push landed
+    wire(monkeypatch, fake)
+    code, doc, _ = confirm(capsys, rid, cfg, *HUMAN)
+    assert code == 12 and doc["error"]["code"] == "state_unsafe"  # step 8, after the record moved
+    assert [c[0] for c in fake.calls].count("push") == 0 and posts(world) == []
+    got = rec(seeded, rid)
+    assert got.state == "pushed" and got.commit_sha == SHA
+    code, doc, _ = run(capsys, "drop-reply", rid, C1, *HUMAN, config=cfg)
+    assert code == 0, doc
 
 
 def test_a_body_that_outgrows_the_post_cap_once_sanitized_posts_nothing(

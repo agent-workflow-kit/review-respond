@@ -358,7 +358,6 @@ def _resume(
     ``--yes``, the question is asked again (a push is outward-facing)."""
     _check_expect(args, record)
     text = read_text(state, record)  # a stored file that differs is state_unsafe
-    check_open(record, text.replies)  # before the resumed push, which cannot be undone
     cleaned = cleaned_message(ctx, text.message)
     if not ctx.yes:
         if not _ask(render_record(record, text, cleaned=cleaned).human):
