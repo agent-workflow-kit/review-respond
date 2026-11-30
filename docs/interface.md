@@ -921,12 +921,12 @@ read_comments(pr):                        # 0.x steps unchanged; first, always: 
    upsert every returned review whose id has a stored record (a body now empty: empty_body, hash updated) and every never-stored review with a non-empty body; skip only a never-stored empty review
    complete: true: a stored review id absent from the read's full review list -> deleted; pr.review_records_current = true
    complete: false: nothing deleted, flag stays cleared
-at the start of every check pass and respond, for each repo (independent of any PR read):
+at the start of every check pass and respond, for each repo (independent of any PR read; under `--dry-run` the same exclusions are computed in memory and nothing is written):
    source off: clear its review_bodies_since; its unhandled review records -> seen
    source on and no watermark: review_bodies_since = the command's start
 ```
 
-`review_records_current` (an additive column of `prs`) is cleared at the start of each `read_comments` and set only by a complete reviews read that upserted. A review record is eligible-unhandled for due, `respond`, job selection and the prompt only while it is set, so after a failed or incomplete reviews read the PR's review records are excluded until the next complete read; the comment path is unaffected.
+`review_records_current` (an additive column of `prs`) is cleared at the start of each `read_comments` and set by any `complete: true` reviews read whose processing finished (including a PR with no reviews or unchanged ones). A review record is eligible-unhandled for due, `respond`, job selection and the prompt only while it is set, so after a failed or incomplete reviews read the PR's review records are excluded until the next complete read; the comment path is unaffected.
 
 The reviews read costs 1 more in the budget estimate (`2 + stored records / 100`). Its `complete: false` marks nothing deleted and is not a failure. `records_current` and `last_comments_read_at` follow the comment read alone. `latest_by_reviewer`, `review_decision` and the approval counts of the answer are not used.
 
@@ -941,11 +941,11 @@ A review body is a comment record with `kind: review`, the id `gh:r:<node>`, `th
 - First sight: a review whose `submitted_at` is before the repo's `review_bodies_since` (the local start of the first `check` pass or `respond` that found the source on for that repo with no watermark, stored per repo) is `seen`; any later one is `unhandled`.
 - The resolution rows never apply. The edit row (`handled` to `unhandled`) reads "still eligible" for "its thread is unresolved".
 - A state change alone is not an edit: it changes `review_state` and eligibility, never `edited`, `settle_ts` or a pending reply.
-- Turning the source off for a repo (applied at the start of the next `check` pass or `respond`, not by a PR read) clears `review_bodies_since` and moves its `unhandled` review records to `seen`; `delivered` and `handled` ones are left to their rounds and records. Turning it on again sets a new watermark, so nothing written while it was off is answered.
+- Turning the source off for a repo (applied at the start of the next `check` pass or `respond`, not by a PR read) clears `review_bodies_since` and moves its `unhandled` review records to `seen`; `delivered` and `handled` ones are left to their rounds and records. Under `--dry-run` the same exclusions are computed in memory and nothing is written. Turning it on again sets a new watermark, so nothing written while it was off is answered.
 
 ### Review bodies: prompt
 
-Review bodies go in the same fence as comments, ordered by `settle_ts` with ties broken by kind (`review` first) and then id. A review body's header line is `review id=... author=... edited=true state=... commit=...` (`state` the review state, `commit` the review's 40-hex commit sha or the bare word `none`), followed by its body with the same bar prefix, the same sanitizer and the same 16 KiB cut. While the source is on for the repo, an inline comment's header gains `review=<id>` when forgectl names its review (stored with the comment record from 1.x on). Nothing else in the prompt changes.
+Review bodies go in the same fence as comments, ordered by `settle_ts` with ties broken by kind (`review` first) and then id. A review body's header line is `review id=... author=... edited=true state=... commit=...` (`state` the review state, `commit` the review's 40-hex commit sha or the bare word `none`), (the `review id=`, `author=`, `state=` and `commit=` values follow the quoting rules of Prompt details; `commit` is the bare word `none` when absent), followed by its body with the same bar prefix, the same sanitizer and the same 16 KiB cut. While the source is on for the repo, an inline comment's header gains `review="<id>"` (quoted) when forgectl names its review (stored with the comment record from 1.x on). Nothing else in the prompt changes.
 
 ### Review bodies: replies
 
