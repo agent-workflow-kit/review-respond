@@ -912,7 +912,7 @@ Designed, not implemented (decisions D-31 to D-40 in [`design.md`](design.md#1x-
 | `review_bodies.enabled` | `false` | read review bodies as comments |
 | `review_bodies.states` | `[changes_requested, commented]` | review states whose body is eligible; a subset of `approved`, `changes_requested`, `commented`, `dismissed`, not empty |
 
-`repos.<id>.review_bodies.enabled` and `.states` (a boolean and a list of strings, as above) override the global keys. Each key is resolved separately (the repo's, else the global, else the default); the object is never replaced as a whole. Both are config-file only (no `REVIEW_RESPOND_*` variable). The minimum forgectl rises to the release that reports `minimized` on reviews (a cross-tool need, design D-36); `validate` checks it only when the source is on for some repo (see Dependencies).
+`repos.<id>.review_bodies.enabled` and `.states` (a boolean and a list of strings, as above) override the global keys. Each key is resolved separately (the repo's, else the global, else the default); the object is never replaced as a whole. Both are config-file only (no `REVIEW_RESPOND_*` variable). A `REVIEW_RESPOND_REVIEW_BODIES__*` variable is ignored with the warning `env_ignored`. Until the source is released (child 7.5), `enabled: true`, global or per repo, is refused with `config_invalid` (exit 2; `validate` fails its `config` check), naming the key. The minimum forgectl rises to the release that reports `minimized` on reviews (a cross-tool need, design D-36); `validate` checks it only when the source is on for some repo (see Dependencies).
 
 ### Review bodies: detection
 

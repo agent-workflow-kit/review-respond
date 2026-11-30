@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from review_respond import cli, due, placement, respond, rounds
+from review_respond import cli, due, handled, placement, respond, rounds
 from review_respond.cli import main
 from review_respond.deps import DepStatus
 from review_respond.errors import CliError
@@ -886,6 +886,35 @@ def test_a_dry_run_names_the_comments_and_writes_nothing(
     assert sql(world, "SELECT count(*) FROM leases") == [(0,)]
     assert {p.name: p.read_bytes() for p in state.glob("*.jsonl")} == logs
     assert files_of(state) == files
+
+
+def test_a_dry_run_on_a_schema_12_database_reads_it_unmigrated(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path
+) -> None:
+    prepared(world, capsys, config)
+    for statement in (
+        "DROP TABLE review_bodies_since",
+        "ALTER TABLE comments DROP COLUMN kind",
+        "ALTER TABLE comments DROP COLUMN review_state",
+        "ALTER TABLE comments DROP COLUMN review_id",
+        "ALTER TABLE prs DROP COLUMN review_records_current",
+        "PRAGMA user_version = 12",
+    ):
+        sql(world, statement)
+    code, doc, err = respond_cmd(capsys, config, "--dry-run")
+    assert code == 0, (doc, err)
+    assert doc["comment_ids"] == ["gh:rc:c1"]
+    assert sql(world, "PRAGMA user_version") == [(12,)]  # not migrated
+    state = Path(world.env["XDG_STATE_HOME"]) / "review-respond"
+    store = Store.open_read_only(open_state_dir(state, create=False), close_state=True)
+    assert store is not None
+    try:
+        records = handled.read_records(store.conn, PR7)
+    finally:
+        store.close()
+    assert [(r.id, r.kind, r.review_state, r.review_id) for r in records] == [
+        ("gh:rc:c1", "comment", None, None)
+    ]
 
 
 def test_a_dry_run_reports_the_refusals_from_the_stored_state(

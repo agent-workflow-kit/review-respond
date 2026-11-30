@@ -448,6 +448,40 @@ class Limits(_Model):
     diff_bytes: int = Field(default=262144, ge=1024, le=268435456)
 
 
+REVIEW_STATES: Final = ("approved", "changes_requested", "commented", "dismissed")
+DEFAULT_REVIEW_STATES: Final = ("changes_requested", "commented")
+# Release gate (#105): until the last review-bodies child (#109, 7.5) lands, the source is
+# refused so no interim release carries a key that silently does nothing. Tests of the source
+# open it with the `review_bodies_released` fixture; 7.5 removes this constant and `_gate`.
+REVIEW_BODIES_GATED: bool = True  # TODO(#109): remove with the gate when the source is wired
+
+ReviewState = Literal["approved", "changes_requested", "commented", "dismissed"]
+
+
+def _states_list(cls: Any, value: list[str] | None) -> list[str] | None:
+    if value is None:
+        return None
+    if not value:
+        raise ValueError("must not be empty")
+    return _unique(value)
+
+
+class ReviewBodies(_Model):
+    enabled: bool = False
+    states: list[ReviewState] = Field(default_factory=lambda: list(DEFAULT_REVIEW_STATES))
+    _nn = field_validator("enabled", "states", mode="before")(_not_null)
+    _states = field_validator("states", mode="after")(_states_list)
+
+
+class RepoReviewBodies(_Model):
+    """A key left out inherits the global key (D-31): the object never replaces the global one."""
+
+    enabled: bool | None = None
+    states: list[ReviewState] | None = None
+    _nn = field_validator("enabled", "states", mode="before")(_not_null)
+    _states = field_validator("states", mode="after")(_states_list)
+
+
 class Attention(_Model):
     ineligible_comment: bool = False
 
@@ -551,9 +585,10 @@ class RepoOverride(_Model):
     settle: Duration | None = None
     max_rounds: int | None = Field(default=None, ge=1, le=1000)
     reviewers: list[AccountEntry] | None = None
-    _nn = field_validator("respond_fresh", "settle", "max_rounds", "reviewers", mode="before")(
-        _not_null
-    )
+    review_bodies: RepoReviewBodies = Field(default_factory=RepoReviewBodies)
+    _nn = field_validator(
+        "respond_fresh", "settle", "max_rounds", "reviewers", "review_bodies", mode="before"
+    )(_not_null)
 
     @field_validator("reviewers", mode="after")
     @classmethod
@@ -571,6 +606,8 @@ class RepoSettings:
     respond_fresh: bool
     allow_commands: tuple[tuple[str, ...], ...]
     read_dirs: tuple[str, ...]
+    review_bodies_enabled: bool = False
+    review_bodies_states: tuple[str, ...] = DEFAULT_REVIEW_STATES
 
 
 class Config(_Model):
@@ -600,6 +637,7 @@ class Config(_Model):
     git: Git = Field(default_factory=Git)
     limits: Limits = Field(default_factory=Limits)
     attention: Attention = Field(default_factory=Attention)
+    review_bodies: ReviewBodies = Field(default_factory=ReviewBodies)
     retention: Retention = Field(default_factory=Retention)
     cron: Cron = Field(default_factory=Cron)
     hooks: Hooks = Field(default_factory=Hooks)
@@ -617,6 +655,7 @@ class Config(_Model):
         "skill",
         "sandbox",
         "setting_sources",
+        "review_bodies",
         mode="before",
     )(_not_null)
     _unique_lists = field_validator(
@@ -640,11 +679,29 @@ class Config(_Model):
             respond_fresh=bool(entry.respond_fresh),
             allow_commands=tuple(tuple(argv) for argv in entry.respond.allow_commands),
             read_dirs=tuple(entry.respond.read_dirs),
+            review_bodies_enabled=(
+                entry.review_bodies.enabled
+                if entry.review_bodies.enabled is not None
+                else self.review_bodies.enabled
+            ),
+            review_bodies_states=tuple(
+                entry.review_bodies.states
+                if entry.review_bodies.states is not None
+                else self.review_bodies.states
+            ),
         )
 
     def canonical(self) -> dict[str, Any]:
         """The merged config after defaults, as JSON data (audit's ``config_sha256`` input)."""
-        return self.model_dump(mode="json", by_alias=True, exclude_none=True)
+        doc = self.model_dump(mode="json", by_alias=True, exclude_none=True)
+        # The review_bodies members are left out while they hold only defaults, so a 0.x config
+        # keeps its hash (the audit's ``config_sha256``) across the upgrade.
+        if self.review_bodies == ReviewBodies():
+            doc.pop("review_bodies", None)
+        for entry in doc.get("repos", {}).values():
+            if not entry.get("review_bodies"):
+                entry.pop("review_bodies", None)
+        return doc
 
     def sha256(self) -> str:
         text = json.dumps(
@@ -720,11 +777,32 @@ def _message(error: Mapping[str, Any], key: str) -> str:
     return str(error["msg"]).removeprefix("Value error, ")
 
 
+def _gate(config: Config, source: str) -> None:
+    """The release gate: ``enabled: true`` (global or per repo) is refused while it is set.
+    Each file is judged alone, so a file that turns it on is refused even if a later one turns
+    it off again."""
+    if not REVIEW_BODIES_GATED:
+        return
+    keys = ["review_bodies.enabled"] if config.review_bodies.enabled else []
+    keys += [
+        f"repos.{_esc(repo)}.review_bodies.enabled"
+        for repo, entry in config.repos.items()
+        if entry.review_bodies.enabled
+    ]
+    if keys:
+        raise ConfigError(
+            source, keys[0], "true is not released yet; review bodies cannot be enabled",
+            tuple(f"{k}: true is not released yet" for k in keys[1:]),
+        )  # fmt: skip
+
+
 def _validate(
     document: dict[str, Any], source: str, env_origin: Mapping[str, str] | None = None
 ) -> Config:
     try:
-        return Config.model_validate(document)
+        config = Config.model_validate(document)
+        _gate(config, source)
+        return config
     except ValidationError as exc:
         errors = exc.errors(include_input=False, include_url=False, include_context=False)
     problems: list[tuple[str, str, str]] = []  # (source, key, message)
@@ -764,7 +842,7 @@ _FILE_ONLY_TOP: Final = frozenset(
     for name in (
         "off_limits sandbox permission_profile setting_sources env_allowlist skill hosts jobs git "
         "hooks reviewers bot_authors respond_to_own_comments_prefix resolve_after_confirm repos "
-        "me hosts_to_check pending_ttl model agent limits attention retention cron"
+        "me hosts_to_check pending_ttl model agent limits attention retention cron review_bodies"
     ).split()
 )
 

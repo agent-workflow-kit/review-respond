@@ -10,9 +10,11 @@
       "first_seen_at": "2026-01-01T12:00:00.000000Z",
       "handled_reason": null,
       "id": "gh:rc:c1",
+      "kind": "comment",
       "line": 3,
       "path": "src/app.py",
       "reason": null,
+      "review_state": null,
       "state": "unhandled",
       "thread_id": "gh:rt:t1"
     }

@@ -457,6 +457,24 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "ALTER TABLE rounds ADD COLUMN decision_ids TEXT NOT NULL DEFAULT '[]'",
         "ALTER TABLE records ADD COLUMN decision_ids TEXT NOT NULL DEFAULT '[]'",
     ),
+    (
+        # Review bodies as a comment source (#105, D-32 to D-34); additive only, no table
+        # rebuild. A review body is a `comments` row of kind `review`: its `thread_id` is the
+        # empty string (the column is NOT NULL; output prints null), `review_state` its state.
+        # `review_id` is the review an inline comment belongs to (null when unknown or a
+        # review record). `prs.review_records_current` is cleared at the start of each comments
+        # read and set by a complete reviews read. `review_bodies_since` is the per-repo
+        # watermark (epoch seconds) of the first command that found the source on.
+        "ALTER TABLE comments ADD COLUMN kind TEXT NOT NULL DEFAULT 'comment'"
+        " CHECK (kind IN ('comment', 'review'))",
+        "ALTER TABLE comments ADD COLUMN review_state TEXT CHECK (review_state IS NULL"
+        " OR review_state IN ('approved', 'changes_requested', 'commented', 'dismissed'))",
+        "ALTER TABLE comments ADD COLUMN review_id TEXT",
+        "ALTER TABLE prs ADD COLUMN review_records_current INTEGER NOT NULL DEFAULT 0"
+        " CHECK (review_records_current IN (0, 1))",
+        "CREATE TABLE review_bodies_since (repo TEXT PRIMARY KEY, since REAL NOT NULL)"
+        " WITHOUT ROWID",
+    ),
 )
 SCHEMA_VERSION: int = len(MIGRATIONS)
 

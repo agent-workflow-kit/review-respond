@@ -362,7 +362,9 @@ def insert_record(
     conn.execute(f"INSERT INTO records ({columns}) VALUES ({marks})", values)
     for position, (comment_id, sha) in enumerate(pairs):
         thread = conn.execute(
-            "SELECT thread_id FROM comments WHERE pr = ? AND comment_id = ?", (rnd[0], comment_id)
+            # TODO(#107): review rows store thread_id as ''; normalize to None here.
+            "SELECT thread_id FROM comments WHERE pr = ? AND comment_id = ?",
+            (rnd[0], comment_id),
         ).fetchone()
         conn.execute(
             "INSERT INTO record_replies (record, position, comment_id, thread_id, body_sha256,"

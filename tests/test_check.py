@@ -822,6 +822,11 @@ def test_dry_run_on_a_schema_7_database_reads_it_unmigrated(
         "ALTER TABLE rounds DROP COLUMN mode",
         "ALTER TABLE rounds DROP COLUMN decision_ids",
         "DROP TABLE outbox",
+        "DROP TABLE review_bodies_since",
+        "ALTER TABLE comments DROP COLUMN kind",
+        "ALTER TABLE comments DROP COLUMN review_state",
+        "ALTER TABLE comments DROP COLUMN review_id",
+        "ALTER TABLE prs DROP COLUMN review_records_current",
         "PRAGMA user_version = 7",
     ):
         sql(world, statement)

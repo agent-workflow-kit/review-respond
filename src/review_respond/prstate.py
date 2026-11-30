@@ -173,9 +173,12 @@ def comment_object(store: Store, record: CommentRecord) -> dict[str, Any]:
         "handled_reason": record.handled_reason,
         "first_seen_at": ts(record.first_seen_at),
         "edited": record.edited,
-        "thread_id": record.thread_id,
+        # a review body has no thread: stored as the empty string, printed as null (D-32)
+        "thread_id": record.thread_id or None,
         "path": path,
         "line": record.line,
+        "kind": record.kind,
+        "review_state": record.review_state,
         "body": body.text,
     }
 

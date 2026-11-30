@@ -46,12 +46,16 @@ _COLUMNS: Final = (
     "pr, comment_id, thread_id, author_id, author_login, created_at, host_updated_at,"
     " body_sha256, body_file, body_bytes, first_seen_at, body_seen_at, state, round,"
     " delivered_sha256, delivered_from, handled_sha256, handled_reason, edited, eligible, reason,"
-    " thread_resolved, outdated, path, line, reply_to, rev"
+    " thread_resolved, outdated, path, line, reply_to, rev,"
+    " kind, review_state, review_id"
 )
 _INSTANT_RE: Final = re.compile(
     r"([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]+))?"
     r"(?:([Zz])|([+-])([0-9]{2}):([0-9]{2}))"
 )
+
+_REVIEW_COLUMNS: Final = ("kind", "review_state", "review_id")
+_PRE_REVIEW_COLUMNS: Final = "'comment' AS kind, NULL AS review_state, NULL AS review_id"
 
 RecordOpen = Callable[[sqlite3.Connection, str], bool]
 
@@ -85,6 +89,9 @@ class CommentRecord:
     line: int | None
     reply_to: str | None
     rev: int
+    kind: str  # `comment` or `review` (a review body: thread_id is the empty string)
+    review_state: str | None
+    review_id: str | None
 
 
 @dataclass(frozen=True)
@@ -153,9 +160,19 @@ def _record(row: Sequence[Any]) -> CommentRecord:
     return CommentRecord(*v)
 
 
+def _read_columns(conn: sqlite3.Connection) -> str:
+    """``_COLUMNS`` for a read: a read-only open never migrates, so a database older than the
+    review-body columns (schema 13) reads every row as a plain comment."""
+    have = {r[1] for r in conn.execute("PRAGMA table_info(comments)")}
+    if all(c in have for c in _REVIEW_COLUMNS):
+        return _COLUMNS
+    return _COLUMNS.rsplit(", kind, review_state, review_id", 1)[0] + ", " + _PRE_REVIEW_COLUMNS
+
+
 def read_record(conn: sqlite3.Connection, pr: str, comment_id: str) -> CommentRecord | None:
     row = conn.execute(
-        f"SELECT {_COLUMNS} FROM comments WHERE pr = ? AND comment_id = ?", (pr, comment_id)
+        f"SELECT {_read_columns(conn)} FROM comments WHERE pr = ? AND comment_id = ?",
+        (pr, comment_id),
     ).fetchone()
     return None if row is None else _record(row)
 
@@ -164,7 +181,7 @@ def read_records(
     conn: sqlite3.Connection, pr: str, state: str | None = None
 ) -> list[CommentRecord]:
     """The comment records of a PR, oldest settle first (a read: no lease needed)."""
-    sql = f"SELECT {_COLUMNS} FROM comments WHERE pr = ?"
+    sql = f"SELECT {_read_columns(conn)} FROM comments WHERE pr = ?"
     args: tuple[str, ...] = (pr,)
     if state is not None:
         sql += " AND state = ?"

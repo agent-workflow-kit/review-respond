@@ -369,6 +369,23 @@
       "required": [],
       "additionalProperties": false
     },
+    "review_bodies": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Read review bodies as comments (1.x). Config file only. Refused (config_invalid) until the source is released."
+        },
+        "states": {
+          "$ref": "#/$defs/review_states",
+          "default": ["changes_requested", "commented"],
+          "description": "Review states whose body is eligible."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
     "retention": {
       "type": "object",
       "properties": {
@@ -657,6 +674,21 @@
               },
               "uniqueItems": true,
               "default": []
+            },
+            "review_bodies": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Overrides review_bodies.enabled for this repo; a key left out inherits the global one."
+                },
+                "states": {
+                  "$ref": "#/$defs/review_states",
+                  "description": "Overrides review_bodies.states for this repo; a key left out inherits the global one."
+                }
+              },
+              "required": [],
+              "additionalProperties": false
             }
           },
           "required": [],
@@ -671,6 +703,19 @@
   "required": [],
   "additionalProperties": false,
   "$defs": {
+    "review_states": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "approved",
+          "changes_requested",
+          "commented",
+          "dismissed"
+        ]
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
     "account_entry": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?:[A-Za-z0-9._@=+-]{1,128}$",
