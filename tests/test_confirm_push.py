@@ -356,7 +356,7 @@ def test_a_push_that_failed_after_the_remote_moved_is_remote_moved(
 def test_a_timed_out_push_is_outcome_unknown_and_the_record_stays_pushing(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    use_fake(monkeypatch, FakeGit(env.sha, [env.base], [TIMED_OUT]))
+    use_fake(monkeypatch, FakeGit(env.sha, [env.base, env.base], [TIMED_OUT]))
     with pytest.raises(CliError) as err:
         push(env)
     assert err.value.code == "outcome_unknown"
@@ -366,6 +366,14 @@ def test_a_timed_out_push_is_outcome_unknown_and_the_record_stays_pushing(
     assert env.built.clean_id not in env.rig.wtctl.removed_ids
     (out,) = [a for a in audit_push(env) if a["phase"] == "outcome"]
     assert out["result"]["status"] == "failed"
+
+
+def test_a_timed_out_push_that_landed_is_recorded_pushed_by_the_reread(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_fake(monkeypatch, FakeGit(env.sha, [env.base, env.sha], [TIMED_OUT]))
+    assert push(env) == env.sha
+    assert row(env).state == "pushed" and row(env).commit_sha == env.sha
 
 
 def test_a_failed_push_whose_reread_fails_is_outcome_unknown(
@@ -476,7 +484,7 @@ def go_pushing(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     """Leave the record ``pushing`` with the commit persisted and the checkout kept (a push that
     timed out)."""
     with monkeypatch.context() as m:
-        use_fake(m, FakeGit(env.sha, [env.base], [TIMED_OUT]))
+        use_fake(m, FakeGit(env.sha, [env.base, env.base], [TIMED_OUT]))
         with pytest.raises(CliError) as err:
             push(env)
     assert err.value.code == "outcome_unknown"
@@ -631,7 +639,7 @@ def test_resume_of_a_timed_out_push_stays_pushing(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     go_pushing(env, monkeypatch)
-    use_fake(monkeypatch, FakeGit(env.sha, [env.base], [TIMED_OUT]))
+    use_fake(monkeypatch, FakeGit(env.sha, [env.base, env.base], [TIMED_OUT]))
     with pytest.raises(CliError) as err:
         resume(env, record=with_head(env, row(env)))
     assert err.value.code == "outcome_unknown" and row(env).state == "pushing"

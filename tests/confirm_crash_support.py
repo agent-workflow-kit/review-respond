@@ -106,7 +106,7 @@ class Crashing:
             fakes.script(
                 "forgectl", "compare",
                 json={"pr": PR7, "from_sha": a, "to_sha": b, "status": status, "diff": None},
-                times=None,
+                match={"positionals": {"pr": PR7}, "flags": {"--from": a, "--to": b}}, times=None,
             )  # fmt: skip
         fakes.script("wtctl", "locate", json=_locate(self.bare), times=None)
         fakes.script(

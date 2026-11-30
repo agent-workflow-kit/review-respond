@@ -158,7 +158,7 @@ def test_a_timed_out_push_is_outcome_unknown_and_a_rerun_resumes_it(
     world: World, capsys: pytest.CaptureFixture[str], cfg: Path, seeded: Harness,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # fmt: skip
-    wire(monkeypatch, FakeGit(SHA, [HEAD], [TIMED_OUT]))
+    wire(monkeypatch, FakeGit(SHA, [HEAD, HEAD], [TIMED_OUT]))
     rid = prepare(world, seeded)
     code, doc, _ = confirm(capsys, rid, cfg, *HUMAN)
     assert code == 12 and doc["error"]["code"] == "outcome_unknown"

@@ -54,7 +54,8 @@ def test_two_racing_confirms_push_once_and_post_each_reply_once(
     got = rig.rec()
     assert got.state == "done" and rig.ahead() == 1 and rig.pushes() == 1
     assert rig.reply_calls() == {C1: 1, C2: 1}
-    assert len(rig.confirm_decisions()) == 1
+    oks = [d for d in rig.confirm_decisions() if d["result"]["status"] == "ok"]
+    assert len(oks) == 1  # the loser's refusal is audited as a refusal, never a second success
 
 
 # ---- a head that moves, at each step -----------------------------------------------------------
@@ -68,6 +69,9 @@ def test_a_head_that_moves_at_each_step_is_remote_moved_and_nothing_of_ours_land
     proc = rig.pause_at(point)
     rig.wait_reached(point)
     moved = rig.foreign_commit()
+    for sha in rig.rec().commit_shas:  # a push that is rejected asks whether ours landed
+        rig.compare[(sha, moved)] = "diverged"
+    rig.script(head=moved)
     rig.go_on(point)
     got = rig.finish(proc)
     assert got.code == 20 and got.doc["error"]["reason"] == "remote_moved", got
@@ -218,8 +222,8 @@ def test_the_decoy_lines_never_stand_in_for_a_missing_ref(rig: Crashing) -> None
     sha, _ = decoys(rig)
     plain_git(rig.world, ["update-ref", "-d", f"refs/heads/{BRANCH}"], cwd=rig.bare)
     rig.script()
-    got = rig.run()
-    assert got.code == 20 and got.doc["error"]["reason"] == "remote_moved", got
+    got = rig.run("confirm", rig.rid, "--actor", "human:tester", "--yes", "--verbose")
+    assert got.code == 20 and got.doc["error"]["reason"] == "remote_moved", got.err
     assert rig.remote_ref() is None and rig.rec().state == "pending"
     assert rig.remote_ref(f"a/refs/heads/{BRANCH}") == sha
 

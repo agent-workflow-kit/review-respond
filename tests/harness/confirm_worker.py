@@ -7,7 +7,7 @@ same entry as the CLI (``review_respond.cli.main``) with three test-side substit
 - ``wtctl`` throwaway commands (``create``, ``show``, ``extract``, ``remove``) run on real
   directories and real git through ``FsWtctl``, whose state lives in a JSON file next to the
   checkouts so it survives a killed process (``locate`` and the rest still go to the scripted
-  fake binary). A clean checkout is a fetch of the bare remote's branch, so its HEAD is the
+  fake binary). A clean checkout is a fetch of the bare remote's ``main`` (which no test moves and which stays at the record's ``head_sha``), so its HEAD is the
   record's ``head_sha`` and its repository config holds only what ``git init`` writes.
 - ``Cleanup.run_pr`` only appends the PR to ``cleanup.log`` (the cleanup is its own test target).
 - *Points*: named places between the confirm steps where the process either kills itself with
@@ -100,7 +100,7 @@ class FsWtctl(LocalWtctl):
         path.mkdir(parents=True)
         path.chmod(0o700)
         plain_git(self.world, ["init", "-q", "-b", "main", "."], cwd=path)
-        plain_git(self.world, ["fetch", "-q", self.bare, f"refs/heads/{self.branch}"], cwd=path)
+        plain_git(self.world, ["fetch", "-q", self.bare, "refs/heads/main"], cwd=path)
         plain_git(self.world, ["checkout", "-q", "-b", "main", "FETCH_HEAD"], cwd=path)
         self.clean_paths[wt] = path
         self._save()
