@@ -16,13 +16,15 @@ review-respond works standalone: forgectl, agent-spawn, pr-comment, wtctl and gi
 
 | Tool | Binding | Used for | Minimum |
 |---|---|---|---|
-| forgectl | A | `prs`, `show`, `comments`, `access`, `whoami`, `compare`; `reviews` (1.x, review bodies) | 0.55.2; rises to the release that reports `minimized` on reviews only when the source is on for some repo |
+| forgectl | A | `prs`, `show`, `comments`, `access`, `whoami`, `compare`; `reviews` (1.x, review bodies) | 0.55.2 |
 | agent-spawn | A | `list`, `show`, `resume --fork`, `launch`, `wait`, `stop`, `teardown`; `--no-implicit-done` on `resume --fork` and `launch` | 0.34.0 |
 | pr-comment | A | `reply`, `resolve` | 0.33.0 |
 | wtctl | A | `create --throwaway`, `extract`, `locate` (for `fetch_url`), `remove`, `list`, `label add`, `show` | 0.31.0 |
 | claude-session | A, `validate` only | `kinds --kind respond --json` (the sandbox probe) | 0.45.2 |
 | git | A | hardened commit, diff and push (see Hardened git) | 2.34 (the `live` suite runs on the floor before 1.0) |
 | jobsctl | A, optional | the `respond` queue (`add`, `show`, `cancel`, `resolve`) | 0.32.1 |
+
+The forgectl minimum rises to the release that reports `minimized` on reviews, but only when review bodies are on for some repo.
 
 review-respond does not use pr-watch. Any other program (the harness, cron) may run `review-respond check` as an early trigger; `check` is idempotent.
 
