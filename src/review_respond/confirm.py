@@ -49,8 +49,8 @@ from .confirmlive import (
     landed,
     open_replies,
 )
-from .confirmreply import RepliesCtx, run_replies
 from .confirmpush import PushCtx, push_new, record_pushed, resume_pushing
+from .confirmreply import RepliesCtx, run_replies
 from .detect import CommentRead, PrFacts, read_pr_comments, read_pr_facts
 from .errors import CliError
 from .gateway import Gateway

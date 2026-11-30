@@ -847,11 +847,12 @@ PRODUCED_HERE = {
     # test_confirm_push.py, test_confirm_push_cli.py
     "push_failed",
     "outcome_unknown",
+    # test_confirm_replies.py
+    "reply_failed",
 }
 # error.code -> the issue whose feature produces it (tracked, per #6's acceptance criteria).
 OWNER_ISSUE = {
     "ambiguous": 29,
-    "reply_failed": 35,
     "identity_missing": 33,
 }
 

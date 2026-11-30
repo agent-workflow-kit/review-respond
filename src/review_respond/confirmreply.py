@@ -1,4 +1,4 @@
-"""``confirm`` steps 8 and 9: the replies and the finish (docs/interface.md: Confirm order, Replies).
+"""``confirm`` steps 8 and 9: the replies and the finish (docs/interface.md: Replies).
 
 The only other outward-facing step besides the push, and it speaks in the user's name on a PR. What
 keeps it safe:
@@ -106,7 +106,7 @@ def _emit(rc: RepliesCtx, record: Record, to: str, reason: str) -> None:
 
 
 def record_pushed_without_diff(rc: RepliesCtx, record: Record) -> None:
-    """Step 8's first half: a record with no diff goes ``pending`` -> ``pushed`` (nothing to push)."""
+    """Step 8's first half: a record without a diff goes ``pending`` -> ``pushed``."""
     with rc.lease.transaction() as conn:
         current = get_record(conn, record.id)
         if current is None or current.state != "pending" or current.diff_sha256 is not None:
@@ -406,10 +406,7 @@ def _resolve_threads(rc: RepliesCtx, record: Record, read: CommentRead | None) -
 
 def _resolve_batch(rc: RepliesCtx, record: Record, threads: list[str]) -> int:
     _lease_ok(rc)
-    try:
-        attempt = _attempted(rc, record, "resolve", None)
-    except CliError:
-        raise
+    attempt = _attempted(rc, record, "resolve", None)  # a failed append sends nothing
     try:
         result: Result | None = rc.gateway.pr_comment.resolve(
             record.pr, threads=threads, actor=rc.actor, decision_ids=rc.decision_ids
@@ -420,7 +417,9 @@ def _resolve_batch(rc: RepliesCtx, record: Record, threads: list[str]) -> int:
     doc = None if result is None else result.json
     if isinstance(doc, dict) and isinstance(doc.get("threads"), list):  # pyright: ignore[reportUnknownMemberType]
         count = sum(
-            1 for t in doc["threads"] if isinstance(t, dict) and t.get("resolved") is True  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+            1
+            for t in doc["threads"]
+            if isinstance(t, dict) and t.get("resolved") is True  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
         )
     ok = result is not None and result.ok
     _audit_outcome(

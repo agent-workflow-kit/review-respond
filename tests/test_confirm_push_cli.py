@@ -1,7 +1,8 @@
 """``confirm`` through the CLI entry up to and including the push (docs/interface.md: Confirm order
 step 7, Push, Record transitions): the sibling fakes, a real local bare repository for step 2's
 ``ls-remote`` and a scripted git for the push step (the real-git push is
-``tests/test_confirm_push.py``). The command stops at the Replies seam (#35) after a push."""
+``tests/test_confirm_push.py``). After a push it goes on to the replies
+(``tests/test_confirm_replies.py``)."""
 
 # ruff: noqa: F811
 from __future__ import annotations
@@ -19,21 +20,25 @@ from review_respond.pending import get_record
 from review_respond.store import cas_update
 from tests.harness.plugin import World
 from tests.test_check import PR7, agent_spawn, sql  # noqa: F401  (autouse)
-from tests.test_confirm import (
+from tests.test_confirm import (  # noqa: F401  (_no_cleanup: autouse)
     HUMAN,
+    _no_cleanup,
     arm,
     confirm,
+    deliver,
     fc,
     make_remote,
     rec,
     script_comments,
     script_locate,
     script_pr,
+    script_reply,
+    stop_at_replies,
 )
 from tests.test_confirm_commit import stub_rebuild
 from tests.test_confirm_push import NETDOWN, OK, TIMED_OUT, FakeGit
-from tests.test_record_commands import audit_lines, log_lines, set_state
-from tests.test_rounds_cli import HEAD, Harness, config, seeded, state  # noqa: F401
+from tests.test_record_commands import C2, audit_lines, log_lines, set_state
+from tests.test_rounds_cli import C1, HEAD, Harness, config, seeded, state  # noqa: F401
 
 SHA = "c" * 40
 
@@ -77,19 +82,23 @@ def test_a_confirm_pushes_the_commit_and_stops_at_the_replies_seam(
     fake = FakeGit(SHA, [HEAD], [OK])
     wire(monkeypatch, fake)
     rid = prepare(world, seeded)
+    deliver(world)
+    script_reply(world, rid, C1)
+    script_reply(world, rid, C2)
     code, doc, _ = confirm(capsys, rid, cfg, *HUMAN)
-    assert code == 1 and doc["error"]["code"] == "internal", doc
-    assert doc["error"]["message"] == f"pushed {SHA[:12]}; confirm needs replies (#35)"
+    assert code == 0, doc
+    assert doc["state"] == "done" and doc["pushed"] is True and doc["replies_posted"] == 2
     got = rec(seeded, rid)
-    assert got.state == "pushed" and got.commit_sha == SHA and got.commit_shas == (SHA,)
+    assert got.state == "done" and got.commit_sha == SHA and got.commit_shas == (SHA,)
     (push_call,) = [c for c in fake.calls if c[0] == "push"]
     assert push_call[1]["ref"] == got.head_ref and push_call[1]["url"].endswith("remote.git")
     pushes = [a for a in audit_lines(world) if a["action"] == "push"]
     assert [a["phase"] for a in pushes] == ["attempted", "outcome"]
     assert pushes[1]["result"]["status"] == "ok" and pushes[1]["inputs"]["commit_sha"] == SHA
     moves = [(e["from"], e["to"]) for e in log_lines(world) if e["event"] == "pending_state"]
-    assert moves == [("pending", "pushing"), ("pushing", "pushed")]
-    assert fc(world, "forgectl", "comments")  # read once for Replies, not yet used (#35)
+    assert moves == [("pending", "pushing"), ("pushing", "pushed"), ("pushed", "done")]
+    assert len(fc(world, "forgectl", "comments")) == 1  # read once in step 2, used by Replies
+    assert [c.flags["--to"] for c in fc(world, "pr-comment", "reply")] == [C1, C2]
 
 
 def test_the_pre_push_decision_ids_are_in_the_push_audit_record(
@@ -160,11 +169,13 @@ def test_a_timed_out_push_is_outcome_unknown_and_a_rerun_resumes_it(
     script_pr(world, head_sha=SHA)
     script_locate(world, URLS[id(world)])
     script_comments(world)
+    deliver(world)
+    script_reply(world, rid, C1)
+    script_reply(world, rid, C2)
     code, doc, _ = confirm(capsys, rid, cfg, *HUMAN)
     assert [c[0] for c in again.calls].count("push") == 0
     got = rec(seeded, rid)
-    assert got.state == "pushed" and got.commit_sha == SHA
-    assert code == 1 and "replies (#35)" in doc["error"]["message"]
+    assert got.state == "done" and got.commit_sha == SHA and code == 0
 
 
 @pytest.mark.fakes_may_remain
@@ -205,6 +216,7 @@ def test_a_resume_runs_no_pre_push_hook_and_no_expiry_check(
     set_state(world, rid, "pushing")
     sql(world, "UPDATE records SET commit_shas = ? WHERE id = ?", json.dumps([SHA]), rid)
     monkeypatch.setattr(confirm_mod, "_pre_push", lambda *a, **k: pytest.fail("a hook ran"))
+    stop_at_replies(monkeypatch)
     wire(monkeypatch, FakeGit(SHA, [SHA], []))
     monkeypatch.setattr(confirm_mod, "_pre_push", lambda *a, **k: pytest.fail("a hook ran"))
     code, doc, _ = confirm(capsys, rid, cfg, *HUMAN)

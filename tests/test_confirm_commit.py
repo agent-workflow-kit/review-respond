@@ -32,6 +32,7 @@ from tests.test_confirm import (
     script_comments,
     script_locate,
     script_pr,
+    stop_at_replies,
 )
 from tests.test_confirm_diff import MSG, Rig, make_rig, rig  # noqa: F401
 from tests.test_pending import DIFF, stored_diff
@@ -359,8 +360,13 @@ def test_the_commit_gets_the_config_identity_and_the_cleaned_message(
     monkeypatch.setattr(
         confirm_mod, "push_new", lambda *a, **k: "c" * 40
     )  # tests/test_confirm_push
+
+    def replies_reached(*args: Any, **kw: Any) -> Any:
+        raise CliError("internal", "the replies step was reached")  # tests/test_confirm_replies.py
+
+    monkeypatch.setattr(confirm_mod, "_replies", replies_reached)
     rid, (code, doc, _) = go(world, seeded, capsys, cfg)
-    assert code == 1 and "replies (#35)" in doc["error"]["message"], doc
+    assert code == 1 and "replies step" in doc["error"]["message"], doc
     assert seen["identity"] == ("Cfg Name", "cfg@example.test")
     assert (
         seen["message"]
@@ -394,8 +400,9 @@ def test_a_record_without_a_diff_commits_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # fmt: skip
     monkeypatch.setattr(confirm_mod, "commit_clean", lambda **kw: pytest.fail("committed"))
+    stop_at_replies(monkeypatch)
     rid, (code, doc, _) = go(world, seeded, capsys, config, diff=False)
-    assert code == 1 and "needs" in doc["error"]["message"]
+    assert code == 1 and "replies step" in doc["error"]["message"]
 
 
 def test_the_prompt_shows_the_cleaned_message_and_the_removed_lines(

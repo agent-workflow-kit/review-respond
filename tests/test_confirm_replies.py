@@ -1,12 +1,12 @@
 """``confirm`` steps 8 and 9 (docs/interface.md: Confirm order, Replies, Record) through the CLI
 entry with the strict sibling fakes: the skip rules, the exit-to-status table, the dedupe key, the
 intent written before a post, the finish transaction and the optional thread resolve. No call
-reaches a real forge: ``pr-comment`` and ``forgectl`` are the scripted fakes of ``tests/fakebin``."""
+reaches a real forge: ``pr-comment`` and ``forgectl`` are the scripted fakes in
+``tests/fakebin``."""
 
 # ruff: noqa: F811
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -25,13 +25,18 @@ from tests.test_confirm import (  # noqa: F401  (the autouse fixtures)
     _short_wait,
     arm,
     confirm,
+    deliver,
     fc,
+    key_of,
     rec,
+    reply_doc,
     script_comments,
     script_pr,
+    script_reply,
 )
 from tests.test_record_commands import C2, audit_lines, log_lines, set_state
 from tests.test_rounds_cli import C1, Harness, config, seeded, state  # noqa: F401
+
 
 class Crash(BaseException):
     """A process dying mid-call (not an Exception: nothing catches it on the way up)."""
@@ -40,44 +45,6 @@ class Crash(BaseException):
 BODY1 = "Reply one."
 BODY2 = "Reply two."
 BODIES = {C1: "Rename.", C2: "Rename too."}
-
-
-def key_of(rid: str, comment_id: str) -> str:
-    return f"respond:{rid}:{hashlib.sha256(comment_id.encode()).hexdigest()[:20]}"
-
-
-def deliver(world: World, bodies: dict[str, str] | None = None) -> None:
-    """What the round delivered: the comment rows hold the hash of the bodies the fakes serve."""
-    for cid, body in (bodies or BODIES).items():
-        digest = body_digest(body)
-        sql(
-            world,
-            "UPDATE comments SET delivered_sha256 = ?, handled_sha256 = ?"
-            " WHERE pr = ? AND comment_id = ?",
-            digest, digest, PR7, cid,
-        )  # fmt: skip
-
-
-def reply_doc(to: str, key: str, *, threaded: bool = True, already: bool = False) -> dict[str, Any]:
-    return {
-        "pr": PR7, "action": "reply", "dry_run": False, "dedupe_key": key, "head_sha": "e" * 40,
-        "base_ref": "main", "mentions_neutralized": [], "plan_sha256": "0" * 64,
-        "ids": ["gh:rc:new1"], "thread_ids": [], "review_id": None, "already_posted": already,
-        "follow_up_done": False, "neutralized_lines": 0, "markers_removed": 0, "warnings": [],
-        "to": to, "threaded": threaded, "plan": None,
-    }  # fmt: skip
-
-
-def script_reply(
-    world: World, rid: str, to: str, *, exit: int = 0, error: dict[str, Any] | None = None,
-    times: int | None = 1, **kw: Any,
-) -> None:  # fmt: skip
-    match = {"positionals": {"pr": PR7}, "flags": {"--to": to}}
-    if exit == 0:
-        doc = reply_doc(to, key_of(rid, to), **kw)
-    else:
-        doc = {"error": {"code": "upstream_error", "message": "m", **(error or {})}}
-    world.fakes.script("pr-comment", "reply", json=doc, exit=exit, match=match, times=times)
 
 
 def script_resolve(world: World, threads: list[str], *, exit: int = 0) -> None:

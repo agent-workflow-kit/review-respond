@@ -33,11 +33,20 @@ from tests.test_check import (
     valid,
     write_config,
 )
-from tests.test_confirm import arm, confirm, rec, script_pr
+from tests.test_confirm import (  # noqa: F401  (_no_cleanup: autouse)
+    _no_cleanup,
+    arm,
+    confirm,
+    deliver,
+    rec,
+    script_pr,
+    script_reply,
+    stop_at_replies,
+)
 from tests.test_confirm import script_comments as confirm_comments
-from tests.test_record_commands import audit_lines
+from tests.test_record_commands import C2, audit_lines
 from tests.test_respond import prepared, respond_cmd, rounds_of, script_reads
-from tests.test_rounds_cli import Harness, config, seeded, state  # noqa: F401
+from tests.test_rounds_cli import C1, Harness, config, seeded, state  # noqa: F401
 
 
 def hook(world: World, name: str, body: str) -> str:
@@ -318,18 +327,23 @@ def test_a_pre_push_escalation_exits_13_unless_overridden(
     ]
     script_pr(world)
     confirm_comments(world)
+    deliver(world)
+    script_reply(world, rid, C1)
+    script_reply(world, rid, C2)
     code, doc, _ = confirm(capsys, rid, config, *HUMAN, "--override-escalation")
-    assert code == 1 and "needs" in doc["error"]["message"]  # the commit seam (#33-#35)
+    assert code == 0 and doc["state"] == "done"
     assert sql(world, "SELECT decision_ids FROM records") == [('["gate:3"]',)]
 
 
 def test_a_pre_push_hook_that_continues_lets_confirm_go_on(
-    world: World, capsys: pytest.CaptureFixture[str], seeded: Harness
-) -> None:
+    world: World, capsys: pytest.CaptureFixture[str], seeded: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    stop_at_replies(monkeypatch)
     rid = armed(world, seeded)
     script, saved = recorder(world, "push", code=0)
     code, doc, _ = confirm(capsys, rid, cfg(world, pre_push=script), *HUMAN)
-    assert code == 1 and "needs" in doc["error"]["message"] and saved.exists()
+    assert code == 1 and "replies step" in doc["error"]["message"] and saved.exists()
     assert sql(world, "SELECT decision_ids FROM records") == [("[]",)]
 
 
