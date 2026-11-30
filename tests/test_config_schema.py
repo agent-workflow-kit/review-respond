@@ -208,7 +208,10 @@ def test_map_keys_agree() -> None:
 
 
 def test_model_defaults_equal_schema_defaults() -> None:
-    dumped = Config().canonical()
+    cfg = Config()
+    # canonical() leaves review_bodies out while it holds only defaults (the config hash of a 0.x
+    # config must not change), so its defaults are read from the model itself.
+    dumped = {**cfg.canonical(), "review_bodies": cfg.review_bodies.model_dump(mode="json")}
     for key, spec in SCHEMA["properties"].items():
         if "default" in spec and spec["default"] not in (None, {}):
             assert dumped.get(key) == spec["default"], key

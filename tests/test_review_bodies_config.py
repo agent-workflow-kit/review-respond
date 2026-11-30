@@ -12,7 +12,8 @@ import pytest
 from jsonschema import ValidationError
 from pydantic import ValidationError as ModelError
 
-from review_respond import cli, config as config_mod, prstate
+from review_respond import config as config_mod
+from review_respond import prstate
 from review_respond.config import Config, ConfigError, load_config
 from review_respond.handled import CommentRecord
 from review_respond.store import MIGRATIONS, SCHEMA_VERSION, Store, migrate, open_state_dir
@@ -323,7 +324,8 @@ def old_database(path: Path) -> None:
         conn.execute(
             "INSERT INTO prs (pr, digest, host, repo, number, host_state, head_sha, head_ref,"
             " is_fork, base_ref, created_at, updated_at, comment_count)"
-            " VALUES (?, 'd1', 'git.example.test', ?, 7, 'open', ?, 'feat/x', 0, 'main', 't', 't', 2)",
+            " VALUES (?, 'd1', 'git.example.test', ?, 7, 'open', ?, 'feat/x', 0, 'main', 't', 't',"
+            " 2)",
             (f"{REPO}#7", REPO, "a" * 40),
         )
         for index, resolved in ((1, 0), (2, 1)):
@@ -362,9 +364,7 @@ def test_migration_up_from_0x_keeps_rows_and_adds_the_columns(tmp_path: Path) ->
             ("gh:rc:c1", "gh:rt:t1", "unhandled", 1, None, "a.py", 3, "comment", None, None),
             ("gh:rc:c2", "gh:rt:t2", "unhandled", 0, "resolved", "a.py", 3, "comment", None, None),
         ]
-        pr = db.conn.execute(
-            "SELECT comment_count, review_records_current FROM prs"
-        ).fetchone()
+        pr = db.conn.execute("SELECT comment_count, review_records_current FROM prs").fetchone()
         assert pr == (2, 0)
         assert db.conn.execute("SELECT count(*) FROM review_bodies_since").fetchone() == (0,)
 
@@ -373,7 +373,9 @@ def test_the_new_table_is_keyed_by_repo_and_checked(tmp_path: Path) -> None:
     with Store.open(open_state_dir(tmp_path / "s"), write=True) as db:
         db.conn.execute("INSERT INTO review_bodies_since (repo, since) VALUES (?, 12.5)", (REPO,))
         with pytest.raises(sqlite3.IntegrityError):
-            db.conn.execute("INSERT INTO review_bodies_since (repo, since) VALUES (?, 1.0)", (REPO,))
+            db.conn.execute(
+                "INSERT INTO review_bodies_since (repo, since) VALUES (?, 1.0)", (REPO,)
+            )
         with pytest.raises(sqlite3.IntegrityError):
             db.conn.execute("INSERT INTO review_bodies_since (repo, since) VALUES (NULL, 1.0)")
         db.conn.rollback()
@@ -518,7 +520,9 @@ def test_schema_ineligible_reasons(reason: str) -> None:
 
 
 def test_a_review_record_validates_with_a_null_thread() -> None:
-    _validate_record(_comment_doc(id="gh:r:R1", kind="review", review_state="commented", thread_id=None))
+    _validate_record(
+        _comment_doc(id="gh:r:R1", kind="review", review_state="commented", thread_id=None)
+    )
 
 
 def test_the_schema_reasons_hold_the_code_reasons_and_the_two_new_ones() -> None:
