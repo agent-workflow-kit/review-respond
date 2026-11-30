@@ -713,13 +713,13 @@ def test_a_hung_wtctl_ends_the_throwaways_of_the_pass(store: Store, rig: Rig, fa
         "wtctl", "remove", json=removed(WT1, R1), sleep=30.0,
         match={"positionals": {"selector": WT1}},
     )  # fmt: skip
-    rig.gateway.default_timeout = 0.2
     original = prune_mod.CALL_TIMEOUT
     prune_mod.CALL_TIMEOUT = 0.2
     try:
         out = rig.run()
     finally:
         prune_mod.CALL_TIMEOUT = original
+    assert "throwaway_list_failed" not in out["warnings"]
     assert out["by"][("throwaway", WT1)] == ("skipped", "remove_failed")
     assert out["by"][("throwaway", WT2)] == ("skipped", "deferred")
     assert remove_calls(fakes) == [WT1]
