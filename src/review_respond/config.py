@@ -450,10 +450,10 @@ class Limits(_Model):
 
 REVIEW_STATES: Final = ("approved", "changes_requested", "commented", "dismissed")
 DEFAULT_REVIEW_STATES: Final = ("changes_requested", "commented")
-# Release gate (#105): until the last review-bodies child (#110, 7.5) lands, the source is
+# Release gate (#105): until the last review-bodies child (#109, 7.5) lands, the source is
 # refused so no interim release carries a key that silently does nothing. Tests of the source
 # open it with the `review_bodies_released` fixture; 7.5 removes this constant and `_gate`.
-REVIEW_BODIES_GATED: bool = True  # TODO(#110): remove with the gate when the source is wired
+REVIEW_BODIES_GATED: bool = True  # TODO(#109): remove with the gate when the source is wired
 
 ReviewState = Literal["approved", "changes_requested", "commented", "dismissed"]
 
