@@ -15,13 +15,13 @@ Judgment calls (conservative readings, see docs/design.md):
   nothing, so a moved head cannot make it wrong).
 - The prompt answers are exactly ``y`` or ``yes`` (after trimming), nothing else.
 
-Seams owned by later issues; the command stops, with exit 1 ``internal``, at the first one:
-TODO(#34): ``commit_shas``, the push, ``resume_pushing`` and per-host credentials;
-TODO(#35): the Replies loop (a late-landed push of step 2 and a record in ``pushed`` stop there);
-TODO(#34): the audit of ``push`` carries the record's ``decision_ids`` (the ``pre-push`` hooks'
-``decision_id`` values, stored on the record). The ``pre-push`` hooks run at step 3 (a veto exits
-11, an escalation exits 13 and leaves the record ``pending`` unless ``--override-escalation``;
-either is audited as a ``confirm`` decision); ``remote_moved`` is queued by ``note_moved``.
+Step 7 and ``resume_pushing`` are ``confirmpush`` (credentials: ``pushcreds``). The command stops,
+with exit 1 ``internal``, at the Replies seam after a successful push (or a push found landed):
+TODO(#35): the Replies loop (a late-landed push of step 2 and a record in ``pushed`` stop there).
+The ``pre-push`` hooks run at step 3 (a veto exits 11, an escalation exits 13 and leaves the record
+``pending`` unless ``--override-escalation``; either is audited as a ``confirm`` decision); the
+``decision_id`` values of hooks that let it through are stored on the record and carried by the
+audit records of ``push``. ``remote_moved`` is queued by ``note_moved``.
 ``confirm`` runs no finalizer: a record exists only for a round that is ``pending``, so
 there is no ``running`` round to finalize.
 """
@@ -35,7 +35,7 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Final
 
-from . import deps, lineage, outbox
+from . import deps, outbox
 from .actor import is_automatic, stdin_is_tty
 from .audit import AuditLog
 from .cleanup import Cleanup
@@ -49,6 +49,7 @@ from .confirmlive import (
     landed,
     open_replies,
 )
+from .confirmpush import PushCtx, push_new, record_pushed, resume_pushing
 from .detect import CommentRead, PrFacts, read_pr_comments, read_pr_facts
 from .errors import CliError
 from .gateway import Gateway
@@ -56,6 +57,7 @@ from .gitident import resolve_identity
 from .hooks import HookRunner
 from .output import PROG, Context, Outcome, sanitize_line, warn
 from .pending import Record, get_record, read_text, resolve_record_id
+from .pushcreds import Credentials
 from .recordend import end_record, note_moved
 from .recordstate import Refuse, dispatch
 from .recordview import render_record
@@ -65,7 +67,7 @@ from .validate import child_env
 PR_LEASE_WAIT: Final = 30.0
 MAX_ANSWER_BYTES: Final = 64
 NOT_BY_RESULT: Final = ("tool_missing", "tool_too_old", "version_skew")
-NEXT_ISSUES: Final = "push (#34) and replies (#35)"
+NEXT_ISSUES: Final = "replies (#35)"
 
 
 # ---- small helpers ----------------------------------------------------------------------------
@@ -123,6 +125,26 @@ def _gateway(ctx: Context) -> Gateway:
         raise CliError("internal", "confirm ran without a config")
     tokens = {c.token_env for c in settings.hosts.values() if c.token_env}
     return Gateway(child_env(dict(os.environ), tokens))
+
+
+def _credentials(ctx: Context, gateway: Gateway) -> Credentials:
+    settings = ctx.settings
+    if settings is None:
+        raise CliError("internal", "confirm ran without a config")
+    return Credentials(gateway, settings.hosts, os.environ)
+
+
+def _push_ctx(
+    ctx: Context, store: Store, lease: Lease, gateway: Gateway, creds: Credentials,
+    cleaner: Cleanup, state: Any,
+) -> PushCtx:  # fmt: skip
+    if ctx.audit is None:
+        raise CliError("internal", "confirm ran without an audit log")
+    return PushCtx(
+        gateway=gateway, state=state, lease=lease, credentials=creds, audit=ctx.audit,
+        cleaner=cleaner, config_dir=os.fspath((ctx.config or _default_config()).parent),
+        log=ctx.log,
+    )  # fmt: skip
 
 
 def _cleaner(ctx: Context, store: Store, gateway: Gateway) -> Cleanup:
@@ -211,8 +233,11 @@ def _run(ctx: Context, args: argparse.Namespace, store: Store, record: Record) -
     gateway = _gateway(ctx)
     # TODO(#35): pr-comment joins this list when the Replies loop calls it
     deps.require(gateway, "forgectl", "wtctl", "agent-spawn", "git")
+    creds = _credentials(ctx, gateway)
     if ctx.dry_run:
-        return _dry_run(ctx, args, store, gateway, record, action)
+        return _dry_run(ctx, args, store, gateway, creds, record, action)
+    if ctx.audit is None:
+        raise CliError("internal", "confirm ran without an audit log")
     lease = store.acquire(
         pr_lease_key(pr_digest(record.pr)),
         wait=PR_LEASE_WAIT,
@@ -220,7 +245,7 @@ def _run(ctx: Context, args: argparse.Namespace, store: Store, record: Record) -
         on_event=ctx.log.lease_callback() if ctx.log is not None else None,
     )
     try:
-        return _locked(ctx, args, store, lease, gateway, record.id)
+        return _locked(ctx, args, store, lease, gateway, creds, record.id)
     finally:
         lease.release()
 
@@ -259,7 +284,7 @@ def _ask(shown: str) -> bool:
 
 def _locked(
     ctx: Context, args: argparse.Namespace, store: Store, lease: Lease, gateway: Gateway,
-    record_id: str,
+    creds: Credentials, record_id: str,
 ) -> Outcome:  # fmt: skip
     state = store.source
     if state is None:
@@ -268,8 +293,10 @@ def _locked(
     action = _gate(ctx, record)
     cleaner = _cleaner(ctx, store, gateway)
     try:
+        if action == "resume_pushing":
+            return _resume(ctx, args, store, lease, gateway, creds, record, cleaner, state)
         if action != "full_order":
-            # TODO(#34): resume_pushing (a record in pushing); TODO(#35): resume at Replies
+            # TODO(#35): resume at Replies (a record in pushed)
             raise CliError("internal", f"confirm of a {record.state} record needs {NEXT_ISSUES}")
         if _expired(record, _now(store)):
             ended = end_record(lease, record.id, "expired", log=ctx.log, cleanup=cleaner)
@@ -280,7 +307,9 @@ def _locked(
         if not ctx.yes:
             if not _ask(render_record(record, text, cleaned=cleaned).human):
                 raise CliError("confirmation_required", "declined: nothing was changed")
-        live = _live_reads(ctx, lease, gateway, state.path, record, dry_run=False, cleaner=cleaner)
+        live = _live_reads(
+            ctx, lease, gateway, creds, state.path, record, dry_run=False, cleaner=cleaner
+        )
         _pre_push(ctx, lease, gateway, record)  # step 3
         if live.landed is not None:
             # TODO(#35): continue at Replies
@@ -294,8 +323,8 @@ def _locked(
                 config_dir=config_dir, record=record, text=text,
                 allow_sensitive=bool(getattr(args, "allow_sensitive", False)), now=_now(store),
             )  # fmt: skip
-            # step 6. The clean checkout stays for the push (#34) once the commit is made; any
-            # refusal or failure before that removes it (the cleanup retries a failed removal).
+            # step 6. The clean checkout stays for the push once the commit is made; any refusal
+            # or failure before that removes it (the cleanup retries a failed removal).
             try:
                 identity = resolve_identity(settings.git, os.environ)
                 sha = commit_clean(
@@ -306,12 +335,35 @@ def _locked(
                 if error.code != "lease_lost":
                     discard_clean(cleaner, lease, record, rebuilt.clean_id)
                 raise
-            # TODO(#34): commit_shas and the push; TODO(#35): the replies
-            raise CliError("internal", f"committed {sha[:12]}; confirm needs {NEXT_ISSUES}")
+            # step 7: ``commit_shas`` and the push; TODO(#35): the replies
+            assert live.url is not None
+            px = _push_ctx(ctx, store, lease, gateway, creds, cleaner, state)
+            current = _find(store, record_id)  # the hooks' decision ids are stored on it now
+            push_new(px, current, sha=sha, clean_root=rebuilt.clean_root, url=live.url)
+            raise CliError("internal", f"pushed {sha[:12]}; confirm needs {NEXT_ISSUES}")
         raise CliError("internal", f"checks passed; confirm needs {NEXT_ISSUES}")
     except CliError as error:
         _audit_refusal(ctx, record, error)
         raise
+
+
+def _resume(
+    ctx: Context, args: argparse.Namespace, store: Store, lease: Lease, gateway: Gateway,
+    creds: Credentials, record: Record, cleaner: Cleanup, state: Any,
+) -> Outcome:  # fmt: skip
+    """``resume_pushing`` of a ``pushing`` record: a human actor like a fresh confirm, no
+    ``pre-push`` hook and no expiry check; ``--expect`` still applies and, on a terminal without
+    ``--yes``, the question is asked again (a push is outward-facing)."""
+    _check_expect(args, record)
+    text = read_text(state, record)  # a stored file that differs is state_unsafe
+    cleaned = cleaned_message(ctx, text.message)
+    if not ctx.yes:
+        if not _ask(render_record(record, text, cleaned=cleaned).human):
+            raise CliError("confirmation_required", "declined: nothing was changed")
+    url = fetch_url(gateway, record.repo)
+    px = _push_ctx(ctx, store, lease, gateway, creds, cleaner, state)
+    sha = resume_pushing(px, record, url=url)
+    raise CliError("internal", f"pushed {sha[:12]}; confirm needs {NEXT_ISSUES}")
 
 
 def cleaned_message(ctx: Context, raw: str) -> CleanedMessage:
@@ -370,11 +422,12 @@ class Live:
     facts: PrFacts
     landed: str | None
     comments: CommentRead | None
+    url: str | None = None  # the push target (``fetch_url``), for a record with a diff
 
 
 def _live_reads(
-    ctx: Context, lease: Lease | None, gateway: Gateway, state_dir: Any, record: Record, *,
-    dry_run: bool, cleaner: Cleanup,
+    ctx: Context, lease: Lease | None, gateway: Gateway, creds: Credentials, state_dir: Any,
+    record: Record, *, dry_run: bool, cleaner: Cleanup,
 ) -> Live:  # fmt: skip
     """Step 2. Reads only, except for the three irreversible outcomes it decides under the PR's
     lease: ``closed`` (``end_record``), a late-landed push (``pushed``) and a new moved head."""
@@ -389,9 +442,10 @@ def _live_reads(
             details={"reason": "fork_pr"},
         )  # fmt: skip
     landed_sha: str | None = None
+    url: str | None = None
     if record.diff_sha256 is not None:
         url = fetch_url(gateway, record.repo)
-        default = default_branch(gateway, state_dir, url)
+        default = default_branch(gateway, state_dir, url, creds.for_url(url))
         refusal = default_branch_refusal(default, facts.head_ref, record.head_ref)
         if refusal is not None:
             raise refusal
@@ -414,47 +468,28 @@ def _live_reads(
         # (lower_failed) leaves the record as it was and the next run lands it again
         comments = read_pr_comments(gateway, record.pr)
     if landed_sha is not None and not dry_run and lease is not None:
-        _record_landed(ctx, lease, record, landed_sha)
-    return Live(facts, landed_sha, comments)
-
-
-def _record_landed(ctx: Context, lease: Lease, record: Record, sha: str) -> None:
-    """``pending`` to ``pushed`` for a late push of ours, with the lineage switch, in one
-    transaction (Record, Transitions)."""
-    now = _now(lease.store)
-    with lease.transaction() as conn:
-        current = get_record(conn, record.id)
-        if current is None or current.state != "pending":
-            raise CliError("internal", "the pending record changed under the lease")
-        if not cas_update(
-            conn, "records", "id", current.id, current.rev,
-            {"state": "pushed", "commit_sha": sha}, where={"state": "pending"},
-        ):  # fmt: skip
-            raise CliError("internal", "the pending record changed under the lease")
-        found = conn.execute("SELECT agent_id FROM rounds WHERE id = ?", (record.round,)).fetchone()
-        fork = lineage.get_fork(conn, found[0]) if found and found[0] else None
-        if fork is not None and fork.state in ("round", "base"):
-            lineage.switch_base(conn, record.round, now=now)
-    if ctx.log is not None:
-        ctx.log.emit(
-            "pending_state",
-            {"pending": record.id, "from": "pending", "to": "pushed", "reason": "landed"},
-        )
+        record_pushed(lease, ctx.log, record, landed_sha, from_state="pending", reason="landed")
+    return Live(facts, landed_sha, comments, url)
 
 
 # ---- dry run ----------------------------------------------------------------------------------
 
 
 def _dry_run(
-    ctx: Context, args: argparse.Namespace, store: Store, gateway: Gateway, record: Record,
-    action: str,
+    ctx: Context, args: argparse.Namespace, store: Store, gateway: Gateway, creds: Credentials,
+    record: Record, action: str,
 ) -> Outcome:  # fmt: skip
     """Steps 1 and 2 with reads only: no lease, no write, no prompt, no hook."""
     state = store.source
     if state is None:
         raise CliError("internal", "no state directory to read the stored files from")
     plan: list[str] = []
-    if action != "full_order":
+    if action == "resume_pushing":
+        plan.append(
+            "resume the push: read the remote head; record it pushed when our commit landed,"
+            " push the kept commit when nothing did, else return the record to pending"
+        )
+    elif action != "full_order":
         plan.append(f"resume a {record.state} record (needs {NEXT_ISSUES})")
     else:
         if _expired(record, _now(store)):
@@ -463,7 +498,9 @@ def _dry_run(
         read_text(state, record)
         plan.append("preconditions: ok")
         cleaner = _cleaner(ctx, store, gateway)
-        live = _live_reads(ctx, None, gateway, state.path, record, dry_run=True, cleaner=cleaner)
+        live = _live_reads(
+            ctx, None, gateway, creds, state.path, record, dry_run=True, cleaner=cleaner
+        )
         plan.append(f"live reads: ok (PR open, head {live.facts.head_sha[:12]})")
         if live.landed is not None:
             plan.append(f"a push of this record landed ({live.landed[:12]}): record pushed")

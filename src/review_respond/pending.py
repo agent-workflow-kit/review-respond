@@ -15,8 +15,9 @@ Seams owned by later issues:
   one transaction, ``Cleanup.run_pr`` after it, and the ``remote_moved`` comparison.
 - ``confirm`` (#32, ``confirm.py``) writes ``clean_throwaway_id`` (``confirmdiff.py``),
   ``moved_head`` and, for a late-landed push, ``state`` and ``commit_sha``. The commit step (#33)
-  writes ``commit_shas`` and ``removed_line_count``. TODO(#34), TODO(#35): ``commit_sha`` of a
-  push, ``push_started_at`` and the reply statuses.
+  writes ``commit_shas`` and ``removed_line_count``. The push step (#34, ``confirmpush.py``) writes
+  ``state`` (``pushing``, ``pushed``, back to ``pending``), ``commit_shas``, ``push_started_at`` and
+  ``commit_sha``. TODO(#35): the reply statuses.
 - ``post-pending`` is queued by ``insert_record``'s transaction (``outbox.queue_post_pending``).
 """
 
@@ -160,6 +161,7 @@ class Record:
     expires_at: float
     ended_at: float | None
     replies: tuple[ReplyRow, ...]
+    decision_ids: tuple[str, ...] = ()  # the ids the pre-push hooks gave (push audit)
 
     @property
     def action(self) -> str:
@@ -175,7 +177,7 @@ _COLUMNS: Final = (
     " deleted_files, message_sha256, diff_sha256, diff_file_sha256, content_sha256, diff_files,"
     " diff_additions, diff_deletions, flags, no_reply_comment_ids, removed_line_count,"
     " commit_shas, commit_sha, moved_head, clean_throwaway_id, push_started_at, redone_at,"
-    " edited, state, rev, created_at, expires_at, ended_at"
+    " edited, state, rev, created_at, expires_at, ended_at, decision_ids"
 )
 
 
@@ -232,6 +234,7 @@ def _record(conn: sqlite3.Connection, v: Sequence[Any]) -> Record:
         clean_throwaway_id=v[24], push_started_at=v[25], redone_at=v[26], edited=bool(v[27]),
         state=v[28], rev=v[29], created_at=v[30], expires_at=v[31], ended_at=v[32],
         replies=_replies(conn, v[0]),
+        decision_ids=_strings(v[33], "a record's decision ids"),
     )  # fmt: skip
 
 

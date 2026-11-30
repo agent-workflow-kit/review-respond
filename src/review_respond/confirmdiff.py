@@ -4,7 +4,7 @@ Confirm order, Stored diff).
 Runs under the PR's lease, on a ``pending`` record that has a diff. It reuses the record-time
 ``DiffStage`` (one recipe serves both) with two differences: the clean checkout is recorded on the
 record (``clean_throwaway_id``) and in a ``role=clean`` cleanup row the moment ``create`` answers,
-and the stage keeps it for the commit (#33, #34). A checkout this step does not hand on is removed
+and the stage keeps it for the commit and the push. A checkout this step does not hand on is removed
 at once, and the column is cleared when its row says it is gone; otherwise the cleanup retries.
 
 Refusals (exit 20): ``live`` (the round's fork still runs), ``diff_changed`` (``recomputed``: the

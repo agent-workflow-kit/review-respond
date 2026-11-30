@@ -356,15 +356,18 @@ def test_the_commit_gets_the_config_identity_and_the_cleaned_message(
     calls: list[str] = []
     stub_rebuild(monkeypatch, calls)
     monkeypatch.setattr(confirm_mod, "commit_clean", fake_commit)
+    monkeypatch.setattr(
+        confirm_mod, "push_new", lambda *a, **k: "c" * 40
+    )  # tests/test_confirm_push
     rid, (code, doc, _) = go(world, seeded, capsys, cfg)
-    assert code == 1 and "push (#34)" in doc["error"]["message"], doc
+    assert code == 1 and "replies (#35)" in doc["error"]["message"], doc
     assert seen["identity"] == ("Cfg Name", "cfg@example.test")
     assert (
         seen["message"]
         == sanitize_message("Rename x", "Assisted-by: review-respond (confirmed by Ann)").text
     )
     assert os.path.isabs(seen["built"].clean_root)
-    assert "discard:wt-cleanaa2" not in calls  # kept for the push (#34)
+    assert "discard:wt-cleanaa2" not in calls  # kept for the push
 
 
 def test_a_commit_failure_discards_the_clean_checkout(
@@ -438,7 +441,7 @@ def test_the_prompt_on_a_terminal_shows_the_cleaned_message_through_confirm(
     assert err.count("Signed-off-by: Evil") <= 1
 
 
-def test_a_rerun_after_the_kept_checkout_removes_the_leak_and_commits_again(
+def test_a_push_the_remote_refuses_removes_the_checkout_and_a_rerun_commits_again(
     world: World, gateway: Gateway, capsys: pytest.CaptureFixture[str], seeded: Harness,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # fmt: skip
@@ -460,28 +463,25 @@ def test_a_rerun_after_the_kept_checkout_removes_the_leak_and_commits_again(
         return real_commit(**{**kw, "record": dataclasses.replace(kw["record"], head_sha=head)})
 
     monkeypatch.setattr(confirm_mod, "rebuild", rebuild_)
+    monkeypatch.setattr(
+        confirm_mod,
+        "_cleaner",
+        lambda ctx, store, gateway: Cleanup(r.h.store, r.wtctl),  # type: ignore[arg-type]
+    )
     monkeypatch.setattr(confirm_mod, "commit_clean", commit_)
 
-    def run_once() -> tuple[str, str]:
+    def run_once() -> str:
         script_pr(world)
         script_locate(world, url)
         script_comments(world)
         code, doc, _ = confirm(capsys, r.rid, cfg, *HUMAN)
-        assert code == 1 and "push (#34)" in doc["error"]["message"], doc
-        clean_id = r.rec().clean_throwaway_id
-        assert clean_id is not None
-        root = str(r.wtctl.clean_paths[clean_id])
-        return clean_id, root
+        assert code == 20 and doc["error"]["reason"] == "remote_moved", doc  # not ours to push
+        return r.wtctl.removed_ids[-1]
 
-    first_id, first_root = run_once()
-    assert r.wtctl.removed_ids == []  # kept for the push (#34)
-    second_id, second_root = run_once()
-    assert r.wtctl.removed_ids == [first_id]  # the stale id was removed as a crash leak
-    assert second_id != first_id and r.rec().clean_throwaway_id == second_id
-    for root in (second_root,):
-        assert git(world, root, "log", "-1", "--format=%an <%ae>%n%s").splitlines() == [
-            "Cfg Name <cfg@example.test>",
-            "Rename x",
-        ]
-        assert git(world, root, "rev-list", "--parents", "-n1", "HEAD").split().__len__() == 2
-    del first_root
+    first_id = run_once()
+    assert r.wtctl.removed_ids == [first_id]  # the refused push removed its checkout at once
+    assert r.rec().state == "pending" and len(r.rec().commit_shas) == 1
+    second_id = run_once()
+    assert r.wtctl.removed_ids == [first_id, second_id] and second_id != first_id
+    shas = r.rec().commit_shas  # the sha of each attempt is kept, once, for `landed`
+    assert 1 <= len(shas) <= 2 and len(set(shas)) == len(shas)

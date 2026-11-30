@@ -22,7 +22,7 @@ Seams owned by later issues:
   base) and a closed PR's base fork (``mark_base_teardown_pending``, which also clears the PR's
   base pointer) ``teardown_pending``.
 - ``confirm`` calls ``switch_base`` in the transaction that records ``pushed`` (a late-landed
-  push found by step 2, ``confirm._record_landed``; TODO(#34): the push itself) or ``done``
+  push found by step 2, ``confirmpush.record_pushed``, also the push itself) or ``done``
   (``recordcmd.finish_pushed``).
 - ``teardown_pass`` queues ``post-attention`` ``teardown_refused`` in the transaction that sets
   ``refused_at`` (once per fork).

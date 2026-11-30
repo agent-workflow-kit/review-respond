@@ -12,9 +12,9 @@ call it and never run git any other way:
   calls :meth:`HardenedGit.run`; the message file lives in the record's own stored-file directory
   (the same checks, the same limit: git reopens the file by path after the check, so that
   directory must not be writable by any other user).
-- todo(#34): the push, ``remote_head`` and the default-branch read call :meth:`HardenedGit.push`
-  and :meth:`HardenedGit.ls_remote`, then :func:`parse_ls_remote`, :func:`remote_ref_sha` and
-  :func:`default_branch`.
+- the push, ``remote_head`` and the default-branch read (``confirmpush``, ``confirmlive``) call
+  :meth:`HardenedGit.push` and :meth:`HardenedGit.ls_remote`, then :func:`parse_ls_remote`,
+  :func:`remote_ref_sha` and :func:`default_branch`.
 
 What one call does:
 
