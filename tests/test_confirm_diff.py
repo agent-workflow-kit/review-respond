@@ -125,6 +125,7 @@ def make_rig(
     path: str = "src/app.py",
     record_off_limits: tuple[str, ...] = DEFAULT_OFF_LIMITS,
     replies: tuple[Reply, ...] = (Reply(C1, "Reply one."), Reply(C2, "Reply two.")),
+    head_sha: str = HEAD,
 ) -> Rig:
     root = world.root / "tw" / "round1"
     (root / Path(path).parent).mkdir(parents=True)
@@ -153,14 +154,17 @@ def make_rig(
         record_clean_with=lambda wt_id: None,
     )
     out = stage.run(
-        round_id="rd-aaaaaaaa", repo="git.example.test/org/repo", head_sha=HEAD,
+        round_id="rd-aaaaaaaa", repo="git.example.test/org/repo", head_sha=head_sha,
         round_throwaway=ROUND_TW, round_root=str(root), artifact=art,
         replies=[(r.comment_id, r.body) for r in art.replies],
     )  # fmt: skip
     assert out.ok and out.stored is not None, out
     wt.calls.clear()
     wt.removed_ids.clear()
-    rid = arm(world, seeded, stored=out.stored, diff=True, changed=(path,), replies=replies)
+    rid = arm(
+        world, seeded, stored=out.stored, diff=True, changed=(path,), replies=replies,
+        head_sha=head_sha,
+    )  # fmt: skip
     # arm's artifact lists "src/app.py"; a test with another path edits nothing else
     record = get_record(seeded.store.conn, rid)
     assert record is not None

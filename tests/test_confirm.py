@@ -87,11 +87,12 @@ def arm(
     changed: tuple[str, ...] = ("src/app.py",),
     replies: tuple[Reply, ...] = (Reply(C1, "Reply one."), Reply(C2, "Reply two.")),
     message: str = "Rename x",
+    head_sha: str = HEAD,
 ) -> str:
     """A pending record of PR7 that is not expired, with the repo id the fakes know."""
     sql(world, "UPDATE comments SET eligible = 1, state = 'unhandled' WHERE comment_id = ?", C2)
     rid = h.rounds.create(PR7).id
-    h.rounds.start(rid, (C1, C2), head_sha=HEAD)
+    h.rounds.start(rid, (C1, C2), head_sha=head_sha)
     if throwaway or agent:
         h.rounds.record_agent(
             rid, agent or AGENT, throwaway_id="wt-throwaa2" if throwaway else None
