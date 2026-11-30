@@ -67,10 +67,13 @@ class Crashing:
     round_root: Path
     round_id: str
     runs: int = 0
+    # the files a child's stdout and stderr go to (never pipes: output cannot block the child)
+    outputs: dict[int, tuple[Path, Path]] = field(default_factory=dict)
     # what the forge shows: set by ``script`` for the next run
     deleted: set[str] = field(default_factory=set)
     resolved: set[str] = field(default_factory=set)
     compare: dict[tuple[str, str], str] = field(default_factory=dict)
+    resolving: bool = False  # ``resolve_after_confirm``: ``pr-comment resolve`` is scripted
 
     # -- the world the next run sees ------------------------------------------------------------
 
@@ -110,6 +113,9 @@ class Crashing:
                 json={"pr": PR7, "from_sha": a, "to_sha": b, "status": status, "diff": None},
                 match={"positionals": {"pr": PR7}, "flags": {"--from": a, "--to": b}}, times=None,
             )  # fmt: skip
+        if self.resolving:
+            fakes.script("pr-comment", "resolve", json=_resolved(["gh:rt:t1", "gh:rt:t2"]),
+                         times=None)  # fmt: skip
         fakes.script("wtctl", "locate", json=_locate(self.bare), times=None)
         fakes.script(
             "agent-spawn", "show", json=show_doc(original(AGENT, PR7, status="parked")),
@@ -138,19 +144,25 @@ class Crashing:
         }  # fmt: skip
         path = self.world.root / f"spec{self.runs}.json"
         path.write_text(json.dumps(spec))
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "tests.harness.confirm_worker", str(path)],
-            cwd=ROOT, env=self.world.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, start_new_session=True,
-        )  # fmt: skip
+        io = self.world.root / "io"
+        io.mkdir(exist_ok=True)
+        out_path, err_path = io / f"out{self.runs}.txt", io / f"err{self.runs}.txt"
+        with out_path.open("wb") as out_file, err_path.open("wb") as err_file:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "tests.harness.confirm_worker", str(path)],
+                cwd=ROOT, env=self.world.env, stdin=subprocess.DEVNULL, stdout=out_file,
+                stderr=err_file, start_new_session=True,
+            )  # fmt: skip
+        self.outputs[proc.pid] = (out_path, err_path)
         self.world.procs.record(proc.pid)
         return proc
 
-    @staticmethod
-    def finish(proc: subprocess.Popen[bytes]) -> Run:
-        out, err = proc.communicate(timeout=180)
-        text = out.decode().strip()
-        return Run(proc.returncode, json.loads(text) if text.startswith("{") else {}, err.decode())
+    def finish(self, proc: subprocess.Popen[bytes]) -> Run:
+        proc.wait(timeout=180)
+        out_path, err_path = self.outputs[proc.pid]
+        text = out_path.read_text().strip()
+        err = err_path.read_text()
+        return Run(proc.returncode, json.loads(text) if text.startswith("{") else {}, err)
 
     def run(self, *argv: str, **kw: Any) -> Run:
         return self.finish(self.start(*argv, **kw))
@@ -198,8 +210,18 @@ class Crashing:
             counts[to] = counts.get(to, 0) + 1
         return counts
 
+    def reply_keys(self) -> dict[str, list[str]]:
+        """The ``--dedupe-key`` of each ``pr-comment reply`` call, per comment, in call order."""
+        keys: dict[str, list[str]] = {}
+        for call in self.world.fakes.calls("pr-comment", "reply"):
+            keys.setdefault(str(call.flags["--to"]), []).append(str(call.flags["--dedupe-key"]))
+        return keys
+
     def reply_status(self) -> dict[str, tuple[str, str | None]]:
         return {r.comment_id: (r.status, r.status_reason) for r in self.rec().replies}
+
+    def resolve_calls(self) -> int:
+        return len(self.world.fakes.calls("pr-comment", "resolve"))
 
     def cleanups(self) -> list[str]:
         log = self.world.root / "worker" / "cleanup.log"
@@ -236,6 +258,15 @@ def _locate(bare: Path) -> dict[str, Any]:
         "fetch_url": str(bare),
         "default_branch": "main",
     }
+
+
+def _resolved(threads: list[str]) -> dict[str, Any]:
+    return {
+        "pr": PR7, "action": "resolve", "dry_run": False,
+        "threads": [
+            {"thread_id": t, "resolved": True, "changed": True, "error": None} for t in threads
+        ],
+    }  # fmt: skip
 
 
 def build(world: World, gateway: Any, seeded: Harness, config: Path) -> Crashing:

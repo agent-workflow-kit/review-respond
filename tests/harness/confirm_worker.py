@@ -40,7 +40,7 @@ from typing import Any
 from review_respond import confirm as confirm_mod
 from review_respond import confirmdiff, confirmpush, confirmreply, hgit
 from review_respond.gateway import Result
-from tests.harness import schemas
+from tests.harness import guard, schemas
 from tests.harness.localwtctl import LocalWtctl, _error, _result
 from tests.harness.throwaways import record as wt_record
 from tests.harness.throwaways import removed as removed_doc
@@ -62,9 +62,17 @@ POINTS: dict[str, tuple[Any, str, str]] = {
     "after_pushed": (confirmpush, "record_pushed", "after"),
     "after_reply_sent": (confirmreply, "_post", "after"),
     "after_reply_stored": (confirmreply, "_store_outcome", "after"),
+    "before_resolve": (confirmreply, "_resolve_batch", "before"),
+    "after_resolve": (confirmreply, "_resolve_batch", "after"),
+    "before_cleanup": (confirmreply, "cleanup_pr", "before"),
     "before_finish": (confirmreply, "_finish", "before"),
     "after_finish": (confirmreply, "_finish", "after"),
 }
+
+
+# names the point also patches in another module (``confirm`` imports ``record_pushed`` too, and
+# its landed path pending -> pushed calls that name)
+ALSO: dict[str, list[tuple[Any, str]]] = {"after_pushed": [(confirm_mod, "record_pushed")]}
 
 
 # ---- the filesystem-backed wtctl -------------------------------------------------------------
@@ -119,6 +127,11 @@ class FsWtctl(LocalWtctl):
 
     def remove(self, selector: str, *, actor: str | None = None, timeout: Any = None) -> Result:
         self._load()
+        if selector == ROUND_TW:  # a wrong removal of the round throwaway makes ``show`` fail
+            shutil.rmtree(self.round_path, ignore_errors=True)
+            doc = removed_doc(selector, None)
+            schemas.validate("wtctl/cli/remove.json", doc)
+            return _result(doc)
         path = self.clean_paths.get(selector)
         if path is None:
             return _error("not_found", 10, "no such record")
@@ -177,7 +190,7 @@ def install_points(spec: dict[str, Any], base: Path) -> None:
     for point in spec.get("points", []):
         name, act, nth = point["name"], point["act"], int(point.get("nth", 1))
         owner, attr, when = POINTS[name]
-        real = getattr(owner, attr)
+        targets = [(owner, attr), *ALSO.get(name, [])]
         seen = {"n": 0}
 
         def fire(
@@ -192,17 +205,19 @@ def install_points(spec: dict[str, Any], base: Path) -> None:
             (base / f"{name}.reached").write_text("1")
             wait_for(base / f"{name}.continue")
 
-        def wrapper(
-            *a: Any, real: Any = real, when: str = when, fire: Any = fire, **kw: Any
-        ) -> Any:
-            if when == "before":
-                fire()
-            out = real(*a, **kw)
-            if when == "after":
-                fire()
-            return out
+        def wrap(real: Any, when: str = when, fire: Any = fire) -> Any:
+            def wrapper(*a: Any, **kw: Any) -> Any:
+                if when == "before":
+                    fire()
+                out = real(*a, **kw)
+                if when == "after":
+                    fire()
+                return out
 
-        setattr(owner, attr, wrapper)
+            return wrapper
+
+        for target, name_ in targets:
+            setattr(target, name_, wrap(getattr(target, name_)))
 
 
 def install_push_log(spec: dict[str, Any], base: Path) -> None:
@@ -230,6 +245,7 @@ def main(argv: list[str]) -> int:
     base = Path(spec["world_root"]) / "worker"
     base.mkdir(exist_ok=True)
     world = SimpleNamespace(root=Path(spec["world_root"]), env=dict(os.environ))
+    guard.activate([world.root / "bin"], world.root)  # the child is exec-guarded like the test
     fs = FsWtctl(world)  # type: ignore[arg-type]
     fs.round_id, fs.round_path = spec["round_id"], spec["round_root"]
     fs.bare, fs.branch = spec["bare"], spec["base_branch"]

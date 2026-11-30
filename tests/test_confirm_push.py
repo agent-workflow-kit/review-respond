@@ -202,6 +202,12 @@ def use_fake(monkeypatch: pytest.MonkeyPatch, fake: FakeGit) -> FakeGit:
 
 OK = Result(("git",), 0, "", "", None)
 TIMED_OUT = Result(("git",), -9, "", "", None, timed_out=True)
+OVERFLOW = Result(("git",), -9, "", "", None, overflow=True)
+SIGNALLED = Result(("git",), -11, "", "", None)
+# every way a push is cut short: the remote, not the result, decides what happened
+CUT_SHORT = pytest.mark.parametrize(
+    "cut", [TIMED_OUT, OVERFLOW, SIGNALLED], ids=["timed_out", "overflow", "signalled"]
+)
 # the shape of real ``git push --porcelain``: the reason on stdout, the host's lines and git's own
 # ``error:``/``hint:`` lines on stderr
 REJECTED = Result(
@@ -353,10 +359,11 @@ def test_a_push_that_failed_after_the_remote_moved_is_remote_moved(
     assert [a["head_sha"] for a in attention_of(env, "remote_moved")] == ["9" * 40]
 
 
-def test_a_timed_out_push_is_outcome_unknown_and_the_record_stays_pushing(
-    env: Env, monkeypatch: pytest.MonkeyPatch
+@CUT_SHORT
+def test_a_cut_short_push_is_outcome_unknown_and_the_record_stays_pushing(
+    env: Env, monkeypatch: pytest.MonkeyPatch, cut: Result
 ) -> None:
-    use_fake(monkeypatch, FakeGit(env.sha, [env.base, env.base], [TIMED_OUT]))
+    use_fake(monkeypatch, FakeGit(env.sha, [env.base, env.base], [cut]))
     with pytest.raises(CliError) as err:
         push(env)
     assert err.value.code == "outcome_unknown"
@@ -368,12 +375,43 @@ def test_a_timed_out_push_is_outcome_unknown_and_the_record_stays_pushing(
     assert out["result"]["status"] == "failed"
 
 
-def test_a_timed_out_push_that_landed_is_recorded_pushed_by_the_reread(
-    env: Env, monkeypatch: pytest.MonkeyPatch
+@CUT_SHORT
+def test_a_cut_short_push_that_landed_is_recorded_pushed_by_the_reread(
+    env: Env, monkeypatch: pytest.MonkeyPatch, cut: Result
 ) -> None:
-    use_fake(monkeypatch, FakeGit(env.sha, [env.base, env.sha], [TIMED_OUT]))
+    use_fake(monkeypatch, FakeGit(env.sha, [env.base, env.sha], [cut]))
     assert push(env) == env.sha
     assert row(env).state == "pushed" and row(env).commit_sha == env.sha
+
+
+@CUT_SHORT
+def test_a_cut_short_push_after_the_remote_moved_stays_pushing_for_the_resume_to_settle(
+    env: Env, monkeypatch: pytest.MonkeyPatch, cut: Result
+) -> None:
+    # interface.md (Push): when nothing of ours landed the record stays pushing and the command
+    # exits 12 outcome_unknown, also when the re-read finds another head (resume_pushing, on the
+    # next confirm, is what returns the record to pending with remote_moved)
+    use_fake(monkeypatch, FakeGit(env.sha, [env.base, "9" * 40], [cut]))
+    with pytest.raises(CliError) as err:
+        push(env)
+    assert err.value.code == "outcome_unknown" and err.value.exit_code == 12
+    assert row(env).state == "pushing" and row(env).moved_head is None
+    assert attention_of(env, "remote_moved") == []
+    (out,) = [a for a in audit_push(env) if a["phase"] == "outcome"]
+    assert out["result"]["status"] == "failed"
+    assert out["result"]["lower_code"] == "outcome_unknown"
+
+
+@CUT_SHORT
+def test_a_cut_short_push_with_an_unreadable_remote_is_outcome_unknown(
+    env: Env, monkeypatch: pytest.MonkeyPatch, cut: Result
+) -> None:
+    use_fake(monkeypatch, FakeGit(env.sha, [env.base, NETDOWN], [cut]))
+    with pytest.raises(CliError) as err:
+        push(env)
+    assert err.value.code == "outcome_unknown" and row(env).state == "pushing"
+    (out,) = [a for a in audit_push(env) if a["phase"] == "outcome"]
+    assert out["result"]["status"] == "failed"
 
 
 def test_a_failed_push_whose_reread_fails_is_outcome_unknown(
@@ -635,11 +673,12 @@ def test_a_failed_remote_read_leaves_the_record_pushing(
     assert env.built.clean_id not in env.rig.wtctl.removed_ids
 
 
-def test_resume_of_a_timed_out_push_stays_pushing(
-    env: Env, monkeypatch: pytest.MonkeyPatch
+@CUT_SHORT
+def test_resume_of_a_cut_short_push_stays_pushing(
+    env: Env, monkeypatch: pytest.MonkeyPatch, cut: Result
 ) -> None:
     go_pushing(env, monkeypatch)
-    use_fake(monkeypatch, FakeGit(env.sha, [env.base, env.base], [TIMED_OUT]))
+    use_fake(monkeypatch, FakeGit(env.sha, [env.base, env.base], [cut]))
     with pytest.raises(CliError) as err:
         resume(env, record=with_head(env, row(env)))
     assert err.value.code == "outcome_unknown" and row(env).state == "pushing"
