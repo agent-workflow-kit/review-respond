@@ -57,6 +57,8 @@ OPEN_STATUSES: Final = ("pending", "failed", "unknown")
 SETTLED_STATUSES: Final = ("posted", "skipped", "dropped")
 MAX_REPLY_BYTES: Final = 4 * MAX_BODY_CHARS  # only the character cap binds after the fact
 RESOLVE_BATCH: Final = 100  # pr-comment's `--thread` maximum
+POSTED_BODY_BYTES: Final = 65536  # pr-comment's cap on the text it posts (checked after sanitizing)
+PR_COMMENT_TIMEOUT: Final = 600.0  # seconds; pr-comment's own worst case is 3 x 180 s
 
 
 @dataclass(frozen=True)
@@ -221,14 +223,19 @@ def _map(result: Result, comment_id: str) -> Mapped:
         details = error.get("details")
         if isinstance(details, dict) and details.get("what") == "to":  # pyright: ignore[reportUnknownMemberType]
             return Mapped("skipped", "comment_deleted", None, "failed", code)
-        return _failed("host_error", "failed", code)
+        return _unknown(error)  # an exit-10 answer that is not about `to` is not in the table
     if exit_code == 11:
         return _failed("vetoed", "vetoed", code)
     if exit_code == 13:
         return _failed("escalated", "escalated", code)
     if exit_code == 12:
         retry = error.get("retry")
+        landed = error.get("landed")
+        if landed is True:
+            return _unknown(error)  # text landed: whatever `retry` says, the outcome is not clean
         if retry == "same_command":
+            if landed is False:
+                return _failed("host_error", "failed", code)  # nothing was sent
             return _unknown(error)
         if retry in ("new_key", "none"):
             return _failed("host_error", "failed", code)
@@ -243,7 +250,7 @@ def _post(rc: RepliesCtx, record: Record, reply: ReplyRow, body: str) -> Result 
     try:
         return rc.gateway.pr_comment.reply(
             record.pr, to=reply.comment_id, body=body, dedupe_key=reply.dedupe_key,
-            actor=rc.actor, decision_ids=rc.decision_ids,
+            actor=rc.actor, decision_ids=rc.decision_ids, timeout=PR_COMMENT_TIMEOUT,
         )  # fmt: skip
     except GatewayError:
         return None
@@ -255,6 +262,10 @@ def _inputs(record: Record, comment_id: str | None) -> dict[str, object]:
     }  # fmt: skip
     if comment_id is not None:
         found["comment_id"] = comment_id
+    if record.diff_sha256 is not None:
+        found["diff_sha256"] = record.diff_sha256
+    if record.commit_sha is not None:
+        found["commit_sha"] = record.commit_sha
     return found
 
 
@@ -312,8 +323,9 @@ def _post_one(rc: RepliesCtx, record: Record, reply: ReplyRow, body: str) -> Map
 # ---- the loop ---------------------------------------------------------------------------------
 
 
-def _check_open(record: Record, bodies: tuple[str, ...]) -> None:
-    """Everything that can be refused is refused before the first post."""
+def check_open(record: Record, bodies: tuple[str, ...]) -> None:
+    """Everything that can be refused is refused before the first post (and, for ``confirm``, before
+    the commit and the push, which cannot be undone)."""
     for index, reply in enumerate(record.replies):
         if reply.status not in OPEN_STATUSES:
             continue
@@ -321,9 +333,13 @@ def _check_open(record: Record, bodies: tuple[str, ...]) -> None:
             raise CliError("state_unsafe", "a stored reply has a dedupe key that is not its own")
         if reply_problem(bodies[index], MAX_REPLY_BYTES) is not None:
             raise CliError("state_unsafe", "a stored reply no longer passes the reply rules")
+        if len(sanitize(bodies[index], newlines=True).encode("utf-8")) > POSTED_BODY_BYTES:
+            raise CliError("state_unsafe", "a stored reply is too large once sanitized")
 
 
-def _loop(rc: RepliesCtx, record: Record, bodies: tuple[str, ...], read: CommentRead) -> None:
+def _loop(rc: RepliesCtx, record: Record, bodies: tuple[str, ...], read: CommentRead) -> set[str]:
+    """Posts what may be posted. Returns the comment ids that got the ``wait`` verdict this call."""
+    waited: set[str] = set()
     resolved: dict[str, bool] = {}
     for c in read.comments:
         resolved[c.thread_id] = resolved.get(c.thread_id, False) or c.thread_resolved
@@ -333,6 +349,7 @@ def _loop(rc: RepliesCtx, record: Record, bodies: tuple[str, ...], read: Comment
             continue
         verdict, found = _judge(reply, read, resolved, delivered)
         if verdict == "wait":
+            waited.add(reply.comment_id)
             continue
         if verdict == "skip":
             _lease_ok(rc)
@@ -340,13 +357,18 @@ def _loop(rc: RepliesCtx, record: Record, bodies: tuple[str, ...], read: Comment
             continue
         mapped = _post_one(rc, record, reply, bodies[index])
         if mapped.status == "unknown":
-            return  # no further reply after an unknown outcome
+            break  # no further reply after an unknown outcome
+    return waited
 
 
-def _end_with_failures(rc: RepliesCtx, record_id: str) -> None:
-    """After the loop: the exit chain of the interface."""
+def _end_with_failures(rc: RepliesCtx, record_id: str, waited: set[str]) -> None:
+    """After the loop: the exit chain of the interface. A ``failed`` reply from an earlier call
+    that waited on an incomplete read this call is pending, not failed."""
     final = _fresh(rc, record_id)
-    statuses = [r.status for r in final.replies]
+    statuses = [
+        "pending" if r.status == "failed" and r.comment_id in waited else r.status
+        for r in final.replies
+    ]
     if "unknown" in statuses:
         raise CliError(
             "outcome_unknown",
@@ -389,8 +411,9 @@ def _resolve_threads(rc: RepliesCtx, record: Record, read: CommentRead | None) -
         }
         threads: list[str] = []
         for r in wanted:
-            if r.thread_id in open_threads and r.thread_id not in threads:
-                threads.append(r.thread_id)  # type: ignore[arg-type]
+            tid = r.thread_id
+            if tid is not None and tid in open_threads and tid not in threads:
+                threads.append(tid)
         if not threads:
             return 0
         count = 0
@@ -409,7 +432,11 @@ def _resolve_batch(rc: RepliesCtx, record: Record, threads: list[str]) -> int:
     attempt = _attempted(rc, record, "resolve", None)  # a failed append sends nothing
     try:
         result: Result | None = rc.gateway.pr_comment.resolve(
-            record.pr, threads=threads, actor=rc.actor, decision_ids=rc.decision_ids
+            record.pr,
+            threads=threads,
+            actor=rc.actor,
+            decision_ids=rc.decision_ids,
+            timeout=PR_COMMENT_TIMEOUT,
         )
     except GatewayError:
         result = None
@@ -466,11 +493,11 @@ def run_replies(rc: RepliesCtx, record_id: str, comments: CommentRead | None) ->
     text = read_text(rc.state, record)  # every stored file against its hash (state_unsafe)
     read = comments
     if any(r.status in OPEN_STATUSES for r in record.replies):
-        _check_open(record, text.replies)
+        check_open(record, text.replies)
         if read is None:
             read = read_pr_comments(rc.gateway, record.pr)
-        _loop(rc, record, text.replies, read)
-        _end_with_failures(rc, record_id)
+        waited = _loop(rc, record, text.replies, read)
+        _end_with_failures(rc, record_id, waited)
         record = _fresh(rc, record_id)
     resolved = 0
     if rc.resolve_after_confirm:

@@ -18,7 +18,7 @@ from review_respond.errors import CliError
 from review_respond.handled import body_digest
 from tests.harness import builders
 from tests.harness.plugin import World
-from tests.test_check import PR7, agent_spawn, sql, write_config  # noqa: F401  (autouse)
+from tests.test_check import PR7, PR8, agent_spawn, sql, write_config  # noqa: F401  (autouse)
 from tests.test_confirm import (  # noqa: F401  (the autouse fixtures)
     HUMAN,
     _no_cleanup,
@@ -167,10 +167,9 @@ def test_a_stored_body_the_artifact_rules_refuse_posts_nothing(
 ) -> None:
     rid = arm(world, seeded, diff=False, replies=_replies("bell \x07 here"))
     deliver(world)
-    reads(world)
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 12 and doc["error"]["code"] == "state_unsafe"
-    assert posts(world) == [] and rec(seeded, rid).state == "pushed"
+    assert posts(world) == [] and rec(seeded, rid).state == "pending"  # refused at step 1
 
 
 # ---- skip rules -----------------------------------------------------------------------------
@@ -276,20 +275,36 @@ def test_a_failed_comments_read_exits_12_and_changes_no_status(
 NOT_FOUND_TO = {"code": "not_found", "details": {"what": "to", "id": C1}}
 CASES = [
     (10, NOT_FOUND_TO, ("skipped", "comment_deleted"), False),
-    (10, {"code": "not_found", "details": {"what": "pr", "id": "x"}}, ("failed", "host_error"),
-     False),
-    (10, {"code": "not_found"}, ("failed", "host_error"), False),
+    # an exit 10 that is not about `to` is not in the table: unknown, stop
+    (10, {"code": "not_found", "details": {"what": "pr", "id": "x"}}, ("unknown", None), True),
     (11, {"code": "vetoed"}, ("failed", "vetoed"), False),
-    (13, {"code": "escalated"}, ("failed", "escalated"), False),
+    (13, {"code": "escalated", "escalated_by": "pr-comment",
+          "escalated_hooks": [{"hook": "pre-post", "index": 0}]}, ("failed", "escalated"), False),
+    # exit 12 with the real shapes: `landed` decides first, then `retry`
     (12, {"code": "outcome_unknown", "retry": "same_command", "landed": None},
      ("unknown", None), True),
-    (12, {"code": "network_error", "retry": "same_command", "landed": False},
-     ("unknown", None), True),
-    (12, {"code": "host_rejected", "retry": "new_key", "landed": False},
+    (12, {"code": "permission_denied", "retry": "same_command", "landed": False},
      ("failed", "host_error"), False),
-    (12, {"code": "host_rejected", "retry": "none", "landed": True}, ("failed", "host_error"),
-     False),
-    (20, {"code": "refused", "reason": "pr_closed"}, ("failed", "host_error"), False),
+    (12, {"code": "rate_limited", "retry": "same_command", "landed": False, "retry_after": 30},
+     ("failed", "host_error"), False),
+    (12, {"code": "auth_required", "retry": "same_command", "landed": False},
+     ("failed", "host_error"), False),
+    (12, {"code": "host_rejected", "retry": "same_command", "landed": False},
+     ("failed", "host_error"), False),
+    (12, {"code": "network_error", "retry": "same_command", "landed": False},
+     ("failed", "host_error"), False),
+    (12, {"code": "host_rejected", "retry": "none", "landed": False,
+          "details": {"leftover_drafts": 1}}, ("failed", "host_error"), False),
+    (12, {"code": "outcome_partial", "retry": "new_key", "landed": False},
+     ("failed", "host_error"), False),
+    (12, {"code": "quick_action_ran", "retry": "none", "landed": True}, ("unknown", None), True),
+    (12, {"code": "audit_failed", "retry": "none", "landed": True, "details": {"outcome": {}}},
+     ("unknown", None), True),
+    (12, {"code": "audit_failed", "retry": "same_command", "landed": False,
+          "details": {"outcome": {}}}, ("failed", "host_error"), False),
+    (12, {"code": "outcome_partial", "retry": "same_command", "landed": True},
+     ("unknown", None), True),
+    (20, {"code": "refused", "reason": "not_open"}, ("failed", "host_error"), False),
     (2, {"code": "usage"}, ("failed", "host_error"), False),
     (12, {"code": "internal"}, ("unknown", None), True),  # no `retry`: nothing is assumed
     (1, {"code": "internal"}, ("unknown", None), True),  # an exit the table does not know
@@ -306,7 +321,7 @@ def test_the_exit_of_pr_comment_maps_to_the_reply_status(
     reads(world)
     world.fakes.script(
         "pr-comment", "reply", json={"error": {"message": "m", **error}}, exit=exit_code,
-        match={"flags": {"--to": C1}}, schema=False,
+        match={"flags": {"--to": C1}}, schema=None if exit_code in (10, 11, 12, 13, 20) else False,
     )  # fmt: skip
     if not stops:
         script_reply(world, rid, C2)
@@ -350,6 +365,9 @@ def test_failed_replies_queue_one_reply_failed_attention_and_a_rerun_completes(
     assert code == 0 and doc["state"] == "done"
     keys = [c.flags["--dedupe-key"] for c in posts(world)]
     assert keys == [key_of(rid, C1), key_of(rid, C2)] * 2
+    moves = [(e["from"], e["to"]) for e in log_lines(world) if e["event"] == "pending_state"]
+    assert moves.count(("pushed", "done")) == 1  # the record is finished once
+    assert sql(world, "SELECT count(*) FROM outbox WHERE hook = 'post-confirm'") == [(1,)]
 
 
 def test_unknown_outcome_leaves_the_record_pushed_and_a_rerun_uses_the_same_key(
@@ -366,6 +384,7 @@ def test_unknown_outcome_leaves_the_record_pushed_and_a_rerun_uses_the_same_key(
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 12 and doc["error"]["code"] == "outcome_unknown"
     assert rec(seeded, rid).state == "pushed"
+    assert [c.flags["--to"] for c in posts(world)] == [C1]  # nothing after the unknown answer
     assert sql(world, "SELECT count(*) FROM outbox WHERE reason = 'reply_failed'") == [(0,)]
     script_comments(world)
     script_reply(world, rid, C1, already=True)
@@ -448,7 +467,6 @@ def test_the_stored_dedupe_key_is_checked_before_it_is_sent(
 ) -> None:
     rid = arm(world, seeded, diff=False)
     deliver(world)
-    reads(world)
     sql(world, "UPDATE record_replies SET dedupe_key = 'respond:rp-aaaaaaaa:0' WHERE position = 0")
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 12 and doc["error"]["code"] == "state_unsafe" and posts(world) == []
@@ -656,6 +674,205 @@ def test_a_record_without_a_diff_skips_steps_4_to_7(
     assert rec(seeded, rid).commit_shas == () and rec(seeded, rid).commit_sha is None
 
 
+# ---- review round 1 -----------------------------------------------------------------------
+
+
+def test_an_unsafe_stored_reply_is_refused_at_step_1_before_any_commit_or_push(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm(world, seeded)  # a record with a diff
+    sql(world, "UPDATE record_replies SET dedupe_key = 'respond:rp-aaaaaaaa:0' WHERE position = 0")
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 12 and doc["error"]["code"] == "state_unsafe"
+    assert rec(seeded, rid).state == "pending"
+    assert fc(world, "wtctl") == [] and fc(world, "git") == [] and posts(world) == []
+
+
+def test_resume_pushing_refuses_an_unsafe_stored_reply_before_it_pushes(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm(world, seeded)
+    sql(world, "UPDATE records SET commit_shas = ?, commit_sha = ? WHERE id = ?",
+        f'["{"1" * 40}"]', "1" * 40, rid)  # fmt: skip
+    set_state(world, rid, "pushing")
+    sql(world, "UPDATE record_replies SET dedupe_key = 'respond:rp-aaaaaaaa:0' WHERE position = 0")
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 12 and doc["error"]["code"] == "state_unsafe"
+    assert rec(seeded, rid).state == "pushing"
+    assert fc(world, "git") == [] and fc(world, "wtctl") == [] and posts(world) == []
+
+
+def test_a_body_that_outgrows_the_post_cap_once_sanitized_posts_nothing(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    body = "a" + "\u200b" * 9000  # 9001 characters, but 8 bytes each once the sanitizer shows them
+    rid = arm(world, seeded, diff=False, replies=_replies(body))
+    deliver(world)
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 12 and doc["error"]["code"] == "state_unsafe"
+    assert posts(world) == [] and rec(seeded, rid).state == "pending"
+
+
+def test_a_failed_reply_that_waits_on_an_incomplete_read_counts_as_pending(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm(world, seeded, diff=False)
+    deliver(world)
+    reads(world)
+    world.fakes.script(
+        "pr-comment", "reply", json={"error": {"code": "vetoed", "message": "m"}}, exit=11,
+        match={"flags": {"--to": C1}},
+    )  # fmt: skip
+    script_reply(world, rid, C2)
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 12 and doc["error"]["code"] == "reply_failed"
+    # the rerun: C1 is absent from an incomplete read, so it waits
+    script_comments(
+        world, [builders.thread("gh:rt:t2", [builders.comment(C2, "Rename too.")])], complete=False
+    )
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 12 and doc["error"]["code"] == "lower_failed"
+    assert sql(world, "SELECT count(*) FROM outbox WHERE reason = 'reply_failed'") == [(1,)]
+    assert doc["state"] == "pushed"
+
+
+def test_the_pr_comment_calls_get_the_long_timeout(
+    world: World, capsys: pytest.CaptureFixture[str], resolving: Path, seeded: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    from review_respond.gateway import Gateway
+
+    seen: list[tuple[str, Any]] = []
+    real = Gateway.run
+
+    def spy(self: Any, argv: Any, **kw: Any) -> Any:
+        if argv[0] == "pr-comment" and argv[1] != "--version":
+            seen.append((argv[1], kw.get("timeout")))
+        return real(self, argv, **kw)
+
+    monkeypatch.setattr(Gateway, "run", spy)
+    rid = arm(world, seeded, diff=False)
+    deliver(world)
+    reads(world)
+    script_reply(world, rid, C1)
+    script_reply(world, rid, C2)
+    script_resolve(world, ["gh:rt:t1", "gh:rt:t2"])
+    assert confirm(capsys, rid, resolving, *HUMAN)[0] == 0
+    assert confirmreply.PR_COMMENT_TIMEOUT >= 600.0
+    assert seen == [
+        ("reply", confirmreply.PR_COMMENT_TIMEOUT), ("reply", confirmreply.PR_COMMENT_TIMEOUT),
+        ("resolve", confirmreply.PR_COMMENT_TIMEOUT),
+    ]  # fmt: skip
+
+
+def test_a_resolve_with_one_failed_thread_counts_only_the_resolved_one_and_warns(
+    world: World, capsys: pytest.CaptureFixture[str], resolving: Path, seeded: Harness
+) -> None:
+    rid = arm(world, seeded, diff=False)
+    deliver(world)
+    reads(world)
+    script_reply(world, rid, C1)
+    script_reply(world, rid, C2)
+    doc: Any = {
+        "pr": PR7, "action": "resolve", "dry_run": False,
+        "threads": [
+            {"thread_id": "gh:rt:t1", "resolved": True, "changed": True, "error": None},
+            {"thread_id": "gh:rt:t2", "resolved": None, "changed": None,
+             "error": {"code": "upstream_error", "message": "m", "landed": False,
+                       "retry": "same_command"}},
+        ],
+    }  # fmt: skip
+    world.fakes.script(
+        "pr-comment", "resolve", json=doc, exit=12, schema="pr-comment/cli/resolve.json"
+    )
+    code, out, _ = confirm(capsys, rid, resolving, *HUMAN)
+    assert code == 0 and out["state"] == "done" and out["threads_resolved"] == 1
+    warns = [e for e in log_lines(world) if e["event"] == "warning"]
+    assert [w["code"] for w in warns] == ["resolve_failed"]
+
+
+def test_a_failing_final_decision_append_is_only_a_warning(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    from review_respond.audit import AuditLog
+
+    rid = arm(world, seeded, diff=False)
+    deliver(world)
+    reads(world)
+    script_reply(world, rid, C1)
+    script_reply(world, rid, C2)
+    real = AuditLog.decision
+
+    def decision(self: Any, action: str, *a: Any, **kw: Any) -> Any:
+        if action == "confirm":
+            raise OSError("disk full")
+        return real(self, action, *a, **kw)
+
+    monkeypatch.setattr(AuditLog, "decision", decision)
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 0 and doc["state"] == "done" and rec(seeded, rid).state == "done"
+    warns = [e for e in log_lines(world) if e["event"] == "warning"]
+    assert [w["code"] for w in warns] == ["confirm_audit_failed"]
+
+
+def test_reply_and_confirm_audit_inputs_carry_the_diff_and_commit_shas(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm(world, seeded)
+    sql(world, "UPDATE records SET commit_shas = ?, commit_sha = ? WHERE id = ?",
+        f'["{"1" * 40}"]', "1" * 40, rid)  # fmt: skip
+    set_state(world, rid, "pushed")
+    deliver(world)
+    script_comments(world)
+    script_reply(world, rid, C1)
+    script_reply(world, rid, C2)
+    assert confirm(capsys, rid, config, *HUMAN)[0] == 0
+    diff_sha = rec(seeded, rid).diff_sha256
+    assert diff_sha is not None
+    lines = [a for a in audit_lines(world) if a["action"] in ("reply", "confirm")]
+    assert len(lines) == 5
+    for line in lines:
+        assert line["inputs"]["diff_sha256"] == diff_sha
+        assert line["inputs"]["commit_sha"] == "1" * 40
+
+
+def test_an_edited_comment_that_was_skipped_reopens_on_the_next_check(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    from tests.harness.builders import pr_item
+    from tests.test_check import run, script_prs
+    from tests.test_check import script_comments as check_comments
+
+    rid = arm(world, seeded, diff=False)
+    deliver(world)
+    script_pr(world)
+    edited = [
+        builders.thread("gh:rt:t1", [builders.comment(C1, "Rename, edited.")]),
+        builders.thread("gh:rt:t2", [builders.comment(C2, "Rename too.")]),
+    ]
+    script_comments(world, edited)
+    script_reply(world, rid, C2)
+    assert confirm(capsys, rid, config, *HUMAN)[0] == 0
+    assert statuses(seeded, rid)[0][:2] == ("skipped", "comment_edited")
+    world.drop_tool("jobsctl")  # a started round only records its job
+    world.fakes.script("wtctl", "list", json={"records": [], "foreign": []}, times=None)
+    world.fakes.script(  # the other tracked PR of the seed is still open
+        "forgectl", "show", json=builders.forgectl_show(pr=PR8), match={"positionals": {"pr": PR8}},
+        times=None,
+    )  # fmt: skip
+    script_prs(world.fakes, [pr_item(7)])
+    check_comments(world.fakes, PR7, edited)
+    code, _, _ = run(capsys, "check", config=config)
+    assert code == 0
+    rows = dict((r[0], r[1:]) for r in sql(world, "SELECT comment_id, state, edited FROM comments"))
+    assert rows[C1] == ("unhandled", 1) and rows[C2][0] == "handled"
+
+
 def test_confirm_module_has_no_seam_left() -> None:
     text = Path(confirm_mod.__file__).read_text()
     assert "TODO(#35)" not in text and "needs replies" not in text
+    docs = Path(__file__).resolve().parent.parent / "docs"
+    for name in ("design.md", "interface.md"):
+        doc = (docs / name).read_text()
+        assert "until #35" not in doc and "needs replies (#35)" not in doc

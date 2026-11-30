@@ -50,7 +50,7 @@ from .confirmlive import (
     open_replies,
 )
 from .confirmpush import PushCtx, push_new, record_pushed, resume_pushing
-from .confirmreply import RepliesCtx, run_replies
+from .confirmreply import RepliesCtx, check_open, run_replies
 from .detect import CommentRead, PrFacts, read_pr_comments, read_pr_facts
 from .errors import CliError
 from .gateway import Gateway
@@ -304,6 +304,7 @@ def _locked(
             raise _refusal_expired(ended.record)
         _check_expect(args, record)
         text = read_text(state, record)  # a stored file that differs is state_unsafe
+        check_open(record, text.replies)  # a reply that cannot post is refused before the push
         cleaned = cleaned_message(ctx, text.message)  # what step 6 commits, shown before asking
         if not ctx.yes:
             if not _ask(render_record(record, text, cleaned=cleaned).human):
@@ -357,6 +358,7 @@ def _resume(
     ``--yes``, the question is asked again (a push is outward-facing)."""
     _check_expect(args, record)
     text = read_text(state, record)  # a stored file that differs is state_unsafe
+    check_open(record, text.replies)  # before the resumed push, which cannot be undone
     cleaned = cleaned_message(ctx, text.message)
     if not ctx.yes:
         if not _ask(render_record(record, text, cleaned=cleaned).human):
@@ -398,11 +400,23 @@ def _replies(
     )  # fmt: skip
     done = run_replies(rc, record_id, comments)
     record = done.record
-    ctx.audit.decision(
-        "confirm", record.pr, {"status": "ok", "exit_code": 0},
-        inputs={"pending_id": record.id, "round": record.round, "head_sha": record.head_sha},
-        decision_ids=ctx.decision_ids,
-    )  # fmt: skip
+    inputs: dict[str, object] = {
+        "pending_id": record.id, "round": record.round, "head_sha": record.head_sha,
+    }  # fmt: skip
+    if record.diff_sha256 is not None:
+        inputs["diff_sha256"] = record.diff_sha256
+    if record.commit_sha is not None:
+        inputs["commit_sha"] = record.commit_sha
+    try:  # the record is already done: a failed append is a warning, never the exit code
+        ctx.audit.decision(
+            "confirm", record.pr, {"status": "ok", "exit_code": 0}, inputs=inputs,
+            decision_ids=ctx.decision_ids,
+        )  # fmt: skip
+    except (OSError, ValueError):
+        if ctx.log is not None:
+            ctx.log.warning("confirm_audit_failed", pr=record.pr, key=record.id)
+        else:
+            sys.stderr.write(f"warning: {record.id}: the confirm decision record was not written\n")
     doc = _result(record, ctx, dry_run=False, error=None, threads_resolved=done.threads_resolved)
     n = doc["replies_posted"]
     text = sanitize_line(f"{record.id}: confirmed, {n} reply(ies) posted") + "\n"
