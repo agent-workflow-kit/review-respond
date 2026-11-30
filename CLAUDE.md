@@ -38,4 +38,4 @@ It must work fully standalone at a terminal: it never depends on the harness (`a
 - PR titles are Conventional Commit headers; they become the squash commit, the version bump and the changelog line (architecture section 18.3). Do not use `!` before 1.0 (a breaking change before then is a `feat` whose title names the break).
 - Never use `--no-verify`. Check PR titles, bodies and comments with `guard text` where the private-content guard is installed (architecture section 18.7).
 - Never merge a PR without the maintainer's explicit instruction for that PR; merges go through `awkit-ci`'s `scripts/pr-merge` (architecture section 18.6).
-- Never hand-edit `CHANGELOG.md` or the version in `pyproject.toml`; the release job owns them.
+- Never hand-edit `CHANGELOG.md`, the version in `pyproject.toml`, or the version in `plugin/.claude-plugin/plugin.json`; the release job owns them.

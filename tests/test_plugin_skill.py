@@ -73,6 +73,21 @@ def test_the_manifest_is_well_formed() -> None:
     assert "respond-to-review" in manifest["description"]
 
 
+def test_the_manifest_version_equals_the_package_version() -> None:
+    manifest: dict[str, Any] = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert manifest["version"] == pyproject["project"]["version"]
+
+
+def test_the_release_job_rewrites_the_manifest_version() -> None:
+    # The release job is the only writer of the manifest version (#83): semantic-release must
+    # list the manifest as a version target, or the two drift apart at the next release.
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    release = pyproject["tool"]["semantic_release"]
+    assert release["version_toml"] == ["pyproject.toml:project.version"]
+    assert release["version_variables"] == ["plugin/.claude-plugin/plugin.json:version"]
+
+
 def test_no_hooks_mcp_commands_or_agents_ship_in_the_plugin() -> None:
     # A plugin directory may carry these; none may, so the skill cannot widen what the run can do.
     names = {p.relative_to(PLUGIN).parts[0] for p in PLUGIN.iterdir()}
