@@ -76,7 +76,9 @@ class Crashing:
 
     def remote_ref(self, ref: str = BRANCH) -> str | None:
         out = plain_git(
-            self.world, ["rev-parse", "--verify", "-q", f"refs/heads/{ref}"], cwd=self.bare,
+            self.world,
+            ["rev-parse", "--verify", "-q", f"refs/heads/{ref}"],
+            cwd=self.bare,
             check=False,
         ).stdout.strip()
         return out or None
@@ -227,8 +229,12 @@ class Crashing:
 
 def _locate(bare: Path) -> dict[str, Any]:
     return {
-        "repo": REPO_ID, "clone_path": "/work/clone", "common_dir": "/work/clone/.git",
-        "source": "config", "fetch_url": str(bare), "default_branch": "main",
+        "repo": REPO_ID,
+        "clone_path": "/work/clone",
+        "common_dir": "/work/clone/.git",
+        "source": "config",
+        "fetch_url": str(bare),
+        "default_branch": "main",
     }
 
 
@@ -236,6 +242,4 @@ def build(world: World, gateway: Any, seeded: Harness, config: Path) -> Crashing
     bare, s0 = make_bare(world)
     rig = make_rig(world, gateway, seeded, head_sha=s0)
     deliver(world, BODIES)
-    return Crashing(
-        world, seeded, rig.rid, bare, s0, config, rig.root, rig.record.round
-    )
+    return Crashing(world, seeded, rig.rid, bare, s0, config, rig.root, rig.record.round)

@@ -120,7 +120,9 @@ def test_a_timeout_before_anything_was_sent_then_a_late_landing_is_found_by_the_
     again = rig.run()
     assert again.code == 0, again
     assert rig.pushes() == 1  # the rerun pushed nothing: it recognized the landing
-    assert rig.rec().state == "done" and rig.ahead() == 1 and rig.rec().commit_shas == rec.commit_shas
+    assert (
+        rig.rec().state == "done" and rig.ahead() == 1 and rig.rec().commit_shas == rec.commit_shas
+    )
 
 
 def test_a_timeout_where_nothing_landed_is_resumed_with_the_kept_commit_once(
@@ -228,7 +230,7 @@ def test_the_decoy_lines_never_stand_in_for_a_missing_ref(rig: Crashing) -> None
     assert rig.remote_ref(f"a/refs/heads/{BRANCH}") == sha
 
 
-# ---- a missing round throwaway ---------------------------------------------------------------------
+# ---- a missing round throwaway ---------------------------------------------------------------
 
 
 def test_a_missing_round_throwaway_is_exit_12_and_reject_redo_starts_again(rig: Crashing) -> None:

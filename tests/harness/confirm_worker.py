@@ -7,8 +7,9 @@ same entry as the CLI (``review_respond.cli.main``) with three test-side substit
 - ``wtctl`` throwaway commands (``create``, ``show``, ``extract``, ``remove``) run on real
   directories and real git through ``FsWtctl``, whose state lives in a JSON file next to the
   checkouts so it survives a killed process (``locate`` and the rest still go to the scripted
-  fake binary). A clean checkout is a fetch of the bare remote's ``main`` (which no test moves and which stays at the record's ``head_sha``), so its HEAD is the
-  record's ``head_sha`` and its repository config holds only what ``git init`` writes.
+  fake binary). A clean checkout is a fetch of the bare remote's ``main`` (no test moves it:
+  it stays at the record's ``head_sha``), so its HEAD is that sha and its repository config holds
+  only what ``git init`` writes.
 - ``Cleanup.run_pr`` only appends the PR to ``cleanup.log`` (the cleanup is its own test target).
 - *Points*: named places between the confirm steps where the process either kills itself with
   SIGKILL (nothing runs after it: no ``finally``, no lease release, no log flush) or pauses for
@@ -95,7 +96,8 @@ class FsWtctl(LocalWtctl):
         labels = kw["labels"]
         self._n += 1
         n = self._n
-        wt = f"wt-cleana{'abcdefghijklmnopqrstuvwxyz234567'[(n - 1) // 6 % 32]}{'234567'[(n - 1) % 6]}"
+        b32 = "abcdefghijklmnopqrstuvwxyz234567"
+        wt = f"wt-cleana{b32[(n - 1) // 6 % 32]}{'234567'[(n - 1) % 6]}"
         path = self.world.root / "tw" / f"clean{n}"
         path.mkdir(parents=True)
         path.chmod(0o700)
@@ -178,7 +180,9 @@ def install_points(spec: dict[str, Any], base: Path) -> None:
         real = getattr(owner, attr)
         seen = {"n": 0}
 
-        def fire(name: str = name, act: str = act, nth: int = nth, seen: dict[str, int] = seen) -> None:
+        def fire(
+            name: str = name, act: str = act, nth: int = nth, seen: dict[str, int] = seen
+        ) -> None:
             seen["n"] += 1
             if seen["n"] != nth:
                 return
@@ -188,7 +192,9 @@ def install_points(spec: dict[str, Any], base: Path) -> None:
             (base / f"{name}.reached").write_text("1")
             wait_for(base / f"{name}.continue")
 
-        def wrapper(*a: Any, real: Any = real, when: str = when, fire: Any = fire, **kw: Any) -> Any:
+        def wrapper(
+            *a: Any, real: Any = real, when: str = when, fire: Any = fire, **kw: Any
+        ) -> Any:
             if when == "before":
                 fire()
             out = real(*a, **kw)
@@ -233,7 +239,7 @@ def main(argv: list[str]) -> int:
 
     def gateway(ctx: Any) -> Any:
         gw = real_gateway(ctx)
-        gw.wtctl = Hybrid(fs, gw.wtctl)
+        gw.wtctl = Hybrid(fs, gw.wtctl)  # type: ignore[assignment]  # pyright: ignore[reportAttributeAccessIssue]
         return gw
 
     confirm_mod._gateway = gateway  # type: ignore[assignment]
