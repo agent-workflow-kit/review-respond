@@ -491,7 +491,9 @@ def _attempt(
         out("ok", 0, landed_sha=sha)
         return sha
     if result.timed_out or result.overflow or result.returncode < 0:
-        raise _unknown(px, out, "the push did not finish")
+        # cut short: the remote decides (a push that landed after the timeout is recorded now,
+        # not at the next confirm); when nothing landed the record stays pushing
+        return _after_failed_push(px, record, sha, git, url, auth, None, out, moved)
     return _after_failed_push(px, record, sha, git, url, auth, result, out, moved)
 
 
