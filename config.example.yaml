@@ -102,6 +102,13 @@ limits:
 attention:
   ineligible_comment: false   # fire post-attention for the first ineligible comment of a PR
 
+# Review bodies (1.x) as a comment source. Config file only (no environment variable).
+# Each key is resolved separately: repos.<id>.review_bodies, else this, else the default.
+# Not released yet: enabled: true is refused with config_invalid until the source ships.
+review_bodies:
+  enabled: false           # read review bodies as comments
+  states: [changes_requested, commented]   # review states whose body is eligible (also approved, dismissed)
+
 retention:
   records: 30d             # prune age
 
@@ -132,3 +139,4 @@ repos:
     settle: 5m
     max_rounds: 3
     reviewers: []          # replaces the global reviewers list for this repo
+    review_bodies: {}      # enabled and states, each overriding the global key when set

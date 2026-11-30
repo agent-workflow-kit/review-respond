@@ -255,7 +255,17 @@
         "no_access",
         "unknown_access",
         "resolved",
-        "minimized"
+        "minimized",
+        "review_state",
+        "empty_body"
+      ]
+    },
+    "review_state": {
+      "enum": [
+        "approved",
+        "changes_requested",
+        "commented",
+        "dismissed"
       ]
     },
     "waiting_reason": {
@@ -1429,6 +1439,24 @@
             }
           ]
         },
+        "kind": {
+          "enum": [
+            "comment",
+            "review"
+          ],
+          "description": "A review body (1.x) is kind review: it has no thread (thread_id null) and no path or line."
+        },
+        "review_state": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/review_state"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The review's state; null for kind comment."
+        },
         "body": {
           "type": "string",
           "maxLength": 65536,
@@ -1450,6 +1478,8 @@
         "thread_id",
         "path",
         "line",
+        "kind",
+        "review_state",
         "body"
       ],
       "additionalProperties": false

@@ -351,6 +351,7 @@ def test_migration_up_from_0x_keeps_rows_and_adds_the_columns(tmp_path: Path) ->
     sdir = tmp_path / "state" / "review-respond"
     open_state_dir(sdir)
     old_database(sdir / "state.db")
+    (sdir / "state.db").chmod(0o600)
     with Store.open(open_state_dir(sdir), write=True) as db:
         assert db.schema_version == SCHEMA_VERSION
         rows = db.conn.execute(
@@ -520,9 +521,27 @@ def test_a_review_record_validates_with_a_null_thread() -> None:
     _validate_record(_comment_doc(id="gh:r:R1", kind="review", review_state="commented", thread_id=None))
 
 
-def test_the_reason_enum_of_the_code_matches_the_schema() -> None:
+def test_the_schema_reasons_hold_the_code_reasons_and_the_two_new_ones() -> None:
     from review_respond.eligibility import REASONS
 
     schema = json.loads((ROOT / "schemas" / "defs.json").read_text())
-    assert set(schema["$defs"]["ineligible_reason"]["enum"]) == set(REASONS)
-    assert {"review_state", "empty_body"} <= set(REASONS)  # TODO(#107) wires them in
+    enum = set(schema["$defs"]["ineligible_reason"]["enum"])
+    assert enum == set(REASONS) | {"review_state", "empty_body"}  # TODO(#107): produced there
+
+
+def test_defaults_do_not_change_the_config_hash(tmp_path: Path) -> None:
+    plain = load(tmp_path, "")
+    explicit = load(
+        tmp_path,
+        "review_bodies:\n  enabled: false\n  states: [changes_requested, commented]\n"
+        f"repos:\n  {REPO}:\n    review_bodies: {{}}\n",
+    )
+    assert "review_bodies" not in plain.canonical()
+    assert "review_bodies" not in explicit.canonical()["repos"][REPO]
+    assert explicit.canonical().get("review_bodies") is None
+
+
+def test_a_non_default_value_changes_the_hash(tmp_path: Path) -> None:
+    assert load(tmp_path, "review_bodies:\n  states: [approved]\n").sha256() != Config().sha256()
+    text = f"repos:\n  {REPO}:\n    review_bodies:\n      enabled: false\n"
+    assert load(tmp_path, text).sha256() != load(tmp_path, f"repos:\n  {REPO}: {{}}\n").sha256()

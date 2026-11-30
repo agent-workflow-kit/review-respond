@@ -228,7 +228,7 @@ def test_the_real_migrations_start_at_one_and_define_meta() -> None:
 
 def test_the_schema_version_is_pinned_to_the_released_migrations() -> None:
     # A new migration must change this number on purpose (and the upgrade tests with it).
-    assert SCHEMA_VERSION == 12
+    assert SCHEMA_VERSION == 13
 
 
 def test_fresh_database_is_migrated_to_the_latest_version(sdir: Path) -> None:

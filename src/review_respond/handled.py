@@ -46,7 +46,8 @@ _COLUMNS: Final = (
     "pr, comment_id, thread_id, author_id, author_login, created_at, host_updated_at,"
     " body_sha256, body_file, body_bytes, first_seen_at, body_seen_at, state, round,"
     " delivered_sha256, delivered_from, handled_sha256, handled_reason, edited, eligible, reason,"
-    " thread_resolved, outdated, path, line, reply_to, rev"
+    " thread_resolved, outdated, path, line, reply_to, rev,"
+    " kind, review_state, review_id"
 )
 _INSTANT_RE: Final = re.compile(
     r"([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]+))?"
@@ -85,6 +86,9 @@ class CommentRecord:
     line: int | None
     reply_to: str | None
     rev: int
+    kind: str  # `comment` or `review` (a review body: thread_id is the empty string)
+    review_state: str | None
+    review_id: str | None
 
 
 @dataclass(frozen=True)
