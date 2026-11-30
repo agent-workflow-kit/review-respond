@@ -159,3 +159,12 @@ def golden(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def]
             golden_mod.check_hook(name, payload, update=update)
 
     return Golden()
+
+
+@pytest.fixture
+def review_bodies_released(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test-only override of the release gate (config.REVIEW_BODIES_GATED): the tests of the
+    review-bodies source (7.3 to 7.5) use it to run with ``enabled: true``."""
+    from review_respond import config
+
+    monkeypatch.setattr(config, "REVIEW_BODIES_GATED", False)
