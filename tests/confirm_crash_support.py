@@ -162,6 +162,8 @@ class Crashing:
         out_path, err_path = self.outputs[proc.pid]
         text = out_path.read_text().strip()
         err = err_path.read_text()
+        flagged = self.world.root / "worker" / "guard-violations.txt"
+        assert not flagged.exists(), f"the child's isolation guard fired:\n{flagged.read_text()}"
         return Run(proc.returncode, json.loads(text) if text.startswith("{") else {}, err)
 
     def run(self, *argv: str, **kw: Any) -> Run:

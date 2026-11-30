@@ -115,8 +115,9 @@ def test_a_head_that_moves_at_each_step_is_remote_moved_and_nothing_of_ours_land
     assert len(attention_rows(rig, "remote_moved")) == 1
     refusals = [d for d in rig.confirm_decisions() if d["result"]["status"] == "refused"]
     assert [d["result"]["reason"] for d in refusals] == ["remote_moved"]
-    # the live reads of step 2 ran before the head moved, so every point reaches the audited
-    # push attempt, and each is closed by one refused outcome
+    # the audit `attempted` record is written first, then the remote check, then git: the
+    # check catches the move at every point before the push call, so each point has one
+    # attempted record closed by one refused outcome
     pushed = audit_push(rig)
     attempted = [a for a in pushed if a["phase"] == "attempted"]
     (outcome,) = [a for a in pushed if a["phase"] == "outcome"]

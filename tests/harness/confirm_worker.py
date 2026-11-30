@@ -178,6 +178,21 @@ class Hybrid:
 # ---- points ------------------------------------------------------------------------------------
 
 
+GUARD: Any = None  # the child's GuardState, set by main
+VIOLATIONS_FILE = "guard-violations.txt"
+VIOLATIONS_EXIT = 70
+
+
+def flush_violations() -> bool:
+    """Write the child's guard violations where the test can read them (product code may have
+    swallowed the exception); true when there are any."""
+    if GUARD is None or not GUARD.violations:
+        return False
+    out = Path(GUARD.home_root) / "worker" / VIOLATIONS_FILE
+    out.write_text("\n".join(GUARD.violations) + "\n")
+    return True
+
+
 def wait_for(path: Path) -> None:
     deadline = time.monotonic() + WAIT_SECONDS
     while not path.exists():
@@ -199,6 +214,7 @@ def install_points(spec: dict[str, Any], base: Path) -> None:
             seen["n"] += 1
             if seen["n"] != nth:
                 return
+            flush_violations()  # a kill or a pause may be the last thing this child does
             if act == "kill":
                 os.kill(os.getpid(), signal.SIGKILL)
                 time.sleep(60)  # never reached: SIGKILL cannot be caught
@@ -245,7 +261,8 @@ def main(argv: list[str]) -> int:
     base = Path(spec["world_root"]) / "worker"
     base.mkdir(exist_ok=True)
     world = SimpleNamespace(root=Path(spec["world_root"]), env=dict(os.environ))
-    guard.activate([world.root / "bin"], world.root)  # the child is exec-guarded like the test
+    global GUARD
+    GUARD = guard.activate([world.root / "bin"], world.root)  # exec-guarded like the test
     fs = FsWtctl(world)  # type: ignore[arg-type]
     fs.round_id, fs.round_path = spec["round_id"], spec["round_root"]
     fs.bare, fs.branch = spec["bare"], spec["base_branch"]
@@ -272,7 +289,10 @@ def main(argv: list[str]) -> int:
         wait_for(Path(spec["go"]))
     from review_respond.cli import main as cli_main
 
-    return cli_main(spec["argv"])
+    code = cli_main(spec["argv"])
+    if flush_violations():
+        return code or VIOLATIONS_EXIT
+    return code
 
 
 if __name__ == "__main__":
