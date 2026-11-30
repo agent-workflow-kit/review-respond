@@ -83,7 +83,8 @@ def test_a_kill_at_each_point_then_a_rerun_pushes_once_and_loses_no_reply(
     sent = rig.reply_calls()
     assert sent[C1] == (2 if point == "after_reply_sent" else 1)
     assert sent[C2] == 1
-    assert lease_free(rig)
+    if left != "done":  # a refusal at the gate never takes the lease: the dead holder's row stays
+        assert lease_free(rig)
 
 
 @pytest.mark.parametrize("point", ["after_rebuild", "after_diffstage"])
