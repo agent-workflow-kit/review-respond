@@ -136,7 +136,7 @@ def end_record(
                 log.warning("round_not_pending", round=rec.round, pr=rec.pr)
     finally:  # an emit error propagates, but only after the cleanup ran
         if cleanup is not None:
-            _cleanup(cleanup, lease, rec.pr, log)
+            cleanup_pr(cleanup, lease, rec.pr, log)
     return Ended(True, after)
 
 
@@ -178,7 +178,7 @@ def note_moved_in(conn: sqlite3.Connection, rec: Record, head_sha: str, now: flo
     return stored
 
 
-def _cleanup(cleanup: _Cleanup, lease: Lease, pr: str, log: Any) -> None:
+def cleanup_pr(cleanup: _Cleanup, lease: Lease, pr: str, log: Any) -> None:
     try:
         cleanup.run_pr(lease, pr)
     except CliError as exc:

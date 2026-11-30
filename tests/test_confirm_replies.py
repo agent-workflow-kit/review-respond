@@ -19,8 +19,10 @@ from review_respond.handled import body_digest
 from tests.harness import builders
 from tests.harness.plugin import World
 from tests.test_check import PR7, agent_spawn, sql, write_config  # noqa: F401  (autouse)
-from tests.test_confirm import (
+from tests.test_confirm import (  # noqa: F401  (the autouse fixtures)
     HUMAN,
+    _no_cleanup,
+    _short_wait,
     arm,
     confirm,
     fc,
@@ -30,6 +32,10 @@ from tests.test_confirm import (
 )
 from tests.test_record_commands import C2, audit_lines, log_lines, set_state
 from tests.test_rounds_cli import C1, Harness, config, seeded, state  # noqa: F401
+
+class Crash(BaseException):
+    """A process dying mid-call (not an Exception: nothing catches it on the way up)."""
+
 
 BODY1 = "Reply one."
 BODY2 = "Reply two."
@@ -335,7 +341,8 @@ def test_the_exit_of_pr_comment_maps_to_the_reply_status(
         "pr-comment", "reply", json={"error": {"message": "m", **error}}, exit=exit_code,
         match={"flags": {"--to": C1}}, schema=False,
     )  # fmt: skip
-    script_reply(world, rid, C2)
+    if not stops:
+        script_reply(world, rid, C2)
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     first = statuses(seeded, rid)[0]
     assert first[:2] == expected
@@ -367,9 +374,8 @@ def test_failed_replies_queue_one_reply_failed_attention_and_a_rerun_completes(
     assert code == 12 and doc["error"]["code"] == "reply_failed"
     assert [r["status"] for r in doc["replies"]] == ["failed", "failed"]
     rows = sql(world, "SELECT object_id, payload FROM outbox WHERE reason = 'reply_failed'")
-    assert len(rows) == 1 and rows[0][0] == rid and '"comment_count": 2' in rows[0][1]
-    # the rerun: the same keys, both now answered as already posted
-    script_pr(world)
+    assert len(rows) == 1 and rows[0][0] == rid and '"comment_count":2' in rows[0][1]
+    # the rerun resumes a pushed record: the comments only, the same keys
     script_comments(world)
     script_reply(world, rid, C1, already=True)
     script_reply(world, rid, C2, already=True)
@@ -387,13 +393,13 @@ def test_unknown_outcome_leaves_the_record_pushed_and_a_rerun_uses_the_same_key(
     reads(world)
     world.fakes.script(
         "pr-comment", "reply", exit=12, match={"flags": {"--to": C1}},
-        json={"error": {"code": "outcome_unknown", "message": "m", "retry": "same_command"}},
+        json={"error": {"code": "outcome_unknown", "message": "m", "retry": "same_command",
+                        "landed": None}},
     )  # fmt: skip
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 12 and doc["error"]["code"] == "outcome_unknown"
     assert rec(seeded, rid).state == "pushed"
     assert sql(world, "SELECT count(*) FROM outbox WHERE reason = 'reply_failed'") == [(0,)]
-    script_pr(world)
     script_comments(world)
     script_reply(world, rid, C1, already=True)
     script_reply(world, rid, C2)
@@ -435,15 +441,14 @@ def test_the_intent_is_written_before_the_post_so_a_crash_after_it_never_double_
 
     def crash(*args: Any, **kw: Any) -> None:
         seen.append(statuses(seeded, rid)[0][0])  # what the row says while the answer is lost
-        raise KeyboardInterrupt
+        raise Crash
 
     monkeypatch.setattr(confirmreply, "_store_outcome", crash)
-    with pytest.raises(KeyboardInterrupt):
+    with pytest.raises(Crash):
         confirm(capsys, rid, config, *HUMAN)
     assert seen == ["unknown"] and len(posts(world)) == 1
     monkeypatch.setattr(confirmreply, "_store_outcome", real)
     # the next confirm posts again with the SAME key; the forge answers already_posted
-    script_pr(world)
     script_comments(world)
     script_reply(world, rid, C1, already=True)
     script_reply(world, rid, C2)
@@ -610,7 +615,7 @@ def test_confirm_requires_pr_comment_among_the_siblings(
 
 
 @pytest.fixture
-def resolving(world: World) -> Path:
+def resolving(world: World, seeded: Harness) -> Path:  # after `seeded` rewrote the config
     return write_config(world, resolve_after_confirm=True)
 
 
