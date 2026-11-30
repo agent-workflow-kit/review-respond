@@ -853,6 +853,7 @@ class PrComment(_Tool):
         dedupe_key: str,
         actor: str,
         decision_ids: Sequence[str] = (),
+        timeout: Timeout = "default",
     ) -> Result:
         """Post ``body`` (untrusted text, sent on stdin) as a reply to ``to``."""
         args = [
@@ -860,17 +861,20 @@ class PrComment(_Tool):
             "--dedupe-key", _arg(dedupe_key, "dedupe key"), "--yes",
             *_actor_flags(actor, decision_ids), "--json",
         ]  # fmt: skip
-        return self._run(args, stdin=body)
+        return self._run(args, stdin=body, timeout=timeout)
 
     def resolve(
-        self, pr: str, *, threads: Sequence[str], actor: str, decision_ids: Sequence[str] = ()
-    ) -> Result:
+        self, pr: str, *, threads: Sequence[str], actor: str, decision_ids: Sequence[str] = (),
+        timeout: Timeout = "default",
+    ) -> Result:  # fmt: skip
         if not threads:
             raise GatewayError("resolve needs at least one thread")
         args = ["resolve", _arg(pr, "pr")]
         for thread in threads:
             args += ["--thread", _arg(thread, "thread id")]
-        return self._run([*args, "--yes", *_actor_flags(actor, decision_ids), "--json"])
+        return self._run(
+            [*args, "--yes", *_actor_flags(actor, decision_ids), "--json"], timeout=timeout
+        )
 
 
 class Wtctl(_Tool):

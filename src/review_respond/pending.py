@@ -17,7 +17,9 @@ Seams owned by later issues:
   ``moved_head`` and, for a late-landed push, ``state`` and ``commit_sha``. The commit step (#33)
   writes ``commit_shas`` and ``removed_line_count``. The push step (#34, ``confirmpush.py``) writes
   ``state`` (``pushing``, ``pushed``, back to ``pending``), ``commit_shas``, ``push_started_at`` and
-  ``commit_sha``. TODO(#35): the reply statuses.
+  ``commit_sha``. The replies and finish step (#35, ``confirmreply.py``) write the reply statuses,
+  ``threaded`` and, for a record without a diff, ``pending`` -> ``pushed``; ``done`` is
+  ``recordcmd.finish_pushed``.
 - ``post-pending`` is queued by ``insert_record``'s transaction (``outbox.queue_post_pending``).
 """
 

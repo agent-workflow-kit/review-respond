@@ -1,4 +1,4 @@
-"""``confirm``: steps 1 to 6 of the confirm order (docs/interface.md: confirm, Confirm order).
+"""``confirm``: the confirm order (docs/interface.md: confirm, Confirm order).
 
 Step 1 preconditions (state table, human actor, expiry, ``--expect``, the stored files' hashes,
 the PR lease, the prompt), step 2 live reads (``confirmlive``), step 3 the ``pre-push`` hook point
@@ -15,9 +15,9 @@ Judgment calls (conservative readings, see docs/design.md):
   nothing, so a moved head cannot make it wrong).
 - The prompt answers are exactly ``y`` or ``yes`` (after trimming), nothing else.
 
-Step 7 and ``resume_pushing`` are ``confirmpush`` (credentials: ``pushcreds``). The command stops,
-with exit 1 ``internal``, at the Replies seam after a successful push (or a push found landed):
-TODO(#35): the Replies loop (a late-landed push of step 2 and a record in ``pushed`` stop there).
+Step 7 and ``resume_pushing`` are ``confirmpush`` (credentials: ``pushcreds``); steps 8 and 9, the
+replies and the finish, are ``confirmreply``. A record in ``pushed`` (however it got there: a push,
+a push found landed by step 2 or ``resume_pushing``, or a record without a diff) continues there.
 The ``pre-push`` hooks run at step 3 (a veto exits 11, an escalation exits 13 and leaves the record
 ``pending`` unless ``--override-escalation``; either is audited as a ``confirm`` decision); the
 ``decision_id`` values of hooks that let it through are stored on the record and carried by the
@@ -50,6 +50,7 @@ from .confirmlive import (
     open_replies,
 )
 from .confirmpush import PushCtx, push_new, record_pushed, resume_pushing
+from .confirmreply import RepliesCtx, check_open, run_replies
 from .detect import CommentRead, PrFacts, read_pr_comments, read_pr_facts
 from .errors import CliError
 from .gateway import Gateway
@@ -67,7 +68,6 @@ from .validate import child_env
 PR_LEASE_WAIT: Final = 30.0
 MAX_ANSWER_BYTES: Final = 64
 NOT_BY_RESULT: Final = ("tool_missing", "tool_too_old", "version_skew")
-NEXT_ISSUES: Final = "replies (#35)"
 
 
 # ---- small helpers ----------------------------------------------------------------------------
@@ -156,8 +156,9 @@ def _now(store: Store) -> float:
 
 
 def _result(
-    record: Record, ctx: Context, *, dry_run: bool, error: CliError | None
-) -> dict[str, Any]:
+    record: Record, ctx: Context, *, dry_run: bool, error: CliError | None,
+    threads_resolved: int = 0,
+) -> dict[str, Any]:  # fmt: skip
     replies = [
         {
             "comment_id": r.comment_id,
@@ -177,7 +178,7 @@ def _result(
         "replies": replies,
         "replies_posted": sum(1 for r in record.replies if r.status == "posted"),
         "replies_skipped": sum(1 for r in record.replies if r.status == "skipped"),
-        "threads_resolved": 0,
+        "threads_resolved": threads_resolved,
         "decision_ids": list(ctx.decision_ids),
     }
     if error is not None:
@@ -231,8 +232,7 @@ def _gate(ctx: Context, record: Record) -> str:
 def _run(ctx: Context, args: argparse.Namespace, store: Store, record: Record) -> Outcome:
     action = _gate(ctx, record)
     gateway = _gateway(ctx)
-    # TODO(#35): pr-comment joins this list when the Replies loop calls it
-    deps.require(gateway, "forgectl", "wtctl", "agent-spawn", "git")
+    deps.require(gateway, "forgectl", "wtctl", "agent-spawn", "pr-comment", "git")
     creds = _credentials(ctx, gateway)
     if ctx.dry_run:
         return _dry_run(ctx, args, store, gateway, creds, record, action)
@@ -268,11 +268,11 @@ def _expired(record: Record, now: float) -> bool:
     return now >= record.expires_at
 
 
-def _ask(shown: str) -> bool:
+def _ask(shown: str, what: str = "push") -> bool:
     """Print what will happen and ask once; True only for ``y`` or ``yes``. The text goes to
     stderr (stdout stays the result), the answer is read from stdin, bounded."""
     try:
-        sys.stderr.write(shown + "\nConfirm and push? [y/N] ")
+        sys.stderr.write(shown + f"\nConfirm and {what}? [y/N] ")
         sys.stderr.flush()
         line = sys.stdin.readline(MAX_ANSWER_BYTES)
     except (OSError, ValueError, AttributeError):
@@ -295,14 +295,16 @@ def _locked(
     try:
         if action == "resume_pushing":
             return _resume(ctx, args, store, lease, gateway, creds, record, cleaner, state)
+        if action == "resume_replies":
+            return _resume_replies(ctx, args, store, lease, gateway, record, cleaner, state)
         if action != "full_order":
-            # TODO(#35): resume at Replies (a record in pushed)
-            raise CliError("internal", f"confirm of a {record.state} record needs {NEXT_ISSUES}")
+            raise CliError("internal", f"the record table has no action {action}")
         if _expired(record, _now(store)):
             ended = end_record(lease, record.id, "expired", log=ctx.log, cleanup=cleaner)
             raise _refusal_expired(ended.record)
         _check_expect(args, record)
         text = read_text(state, record)  # a stored file that differs is state_unsafe
+        check_open(record, text.replies)  # a reply that cannot post is refused before the push
         cleaned = cleaned_message(ctx, text.message)  # what step 6 commits, shown before asking
         if not ctx.yes:
             if not _ask(render_record(record, text, cleaned=cleaned).human):
@@ -311,9 +313,8 @@ def _locked(
             ctx, lease, gateway, creds, state.path, record, dry_run=False, cleaner=cleaner
         )
         _pre_push(ctx, lease, gateway, record)  # step 3
-        if live.landed is not None:
-            # TODO(#35): continue at Replies
-            raise CliError("internal", f"the push landed; replies need {NEXT_ISSUES}")
+        if live.landed is not None:  # a late push of ours landed: the record is pushed
+            return _replies(ctx, store, lease, gateway, cleaner, state, record_id, live.comments)
         if record.diff_sha256 is not None:
             settings = ctx.settings
             assert settings is not None
@@ -335,13 +336,14 @@ def _locked(
                 if error.code != "lease_lost":
                     discard_clean(cleaner, lease, record, rebuilt.clean_id)
                 raise
-            # step 7: ``commit_shas`` and the push; TODO(#35): the replies
+            # step 7: ``commit_shas`` and the push
             assert live.url is not None
             px = _push_ctx(ctx, store, lease, gateway, creds, cleaner, state)
             current = _find(store, record_id)  # the hooks' decision ids are stored on it now
             push_new(px, current, sha=sha, clean_root=rebuilt.clean_root, url=live.url)
-            raise CliError("internal", f"pushed {sha[:12]}; confirm needs {NEXT_ISSUES}")
-        raise CliError("internal", f"checks passed; confirm needs {NEXT_ISSUES}")
+            return _replies(ctx, store, lease, gateway, cleaner, state, record_id, live.comments)
+        # steps 4 to 7 are skipped: a record without a diff has nothing to commit or push
+        return _replies(ctx, store, lease, gateway, cleaner, state, record_id, live.comments)
     except CliError as error:
         _audit_refusal(ctx, record, error)
         raise
@@ -362,8 +364,62 @@ def _resume(
             raise CliError("confirmation_required", "declined: nothing was changed")
     url = fetch_url(gateway, record.repo)
     px = _push_ctx(ctx, store, lease, gateway, creds, cleaner, state)
-    sha = resume_pushing(px, record, url=url)
-    raise CliError("internal", f"pushed {sha[:12]}; confirm needs {NEXT_ISSUES}")
+    resume_pushing(px, record, url=url)
+    return _replies(ctx, store, lease, gateway, cleaner, state, record.id, None)
+
+
+def _resume_replies(
+    ctx: Context, args: argparse.Namespace, store: Store, lease: Lease, gateway: Gateway,
+    record: Record, cleaner: Cleanup, state: Any,
+) -> Outcome:  # fmt: skip
+    """A ``pushed`` record: a human actor like a fresh confirm, no hook, no expiry check, no
+    ``forgectl show`` (replies are allowed on a closed PR); ``--expect`` still applies and, on a
+    terminal without ``--yes``, the question is asked again (a reply speaks in your name)."""
+    _check_expect(args, record)
+    text = read_text(state, record)  # a stored file that differs is state_unsafe
+    cleaned = cleaned_message(ctx, text.message)
+    if not ctx.yes:
+        if not _ask(render_record(record, text, cleaned=cleaned).human, "post the replies"):
+            raise CliError("confirmation_required", "declined: nothing was changed")
+    return _replies(ctx, store, lease, gateway, cleaner, state, record.id, None)
+
+
+def _replies(
+    ctx: Context, store: Store, lease: Lease, gateway: Gateway, cleaner: Cleanup, state: Any,
+    record_id: str, comments: CommentRead | None,
+) -> Outcome:  # fmt: skip
+    """Steps 8 and 9 (``confirmreply``) and the human decision record of the finished confirm."""
+    settings = ctx.settings
+    if settings is None or ctx.audit is None:
+        raise CliError("internal", "confirm ran without a config or an audit log")
+    rc = RepliesCtx(
+        gateway=gateway, lease=lease, state=state, audit=ctx.audit, log=ctx.log, actor=ctx.actor,
+        decision_ids=ctx.decision_ids, resolve_after_confirm=settings.resolve_after_confirm,
+        cleaner=cleaner,
+    )  # fmt: skip
+    done = run_replies(rc, record_id, comments)
+    record = done.record
+    inputs: dict[str, object] = {
+        "pending_id": record.id, "round": record.round, "head_sha": record.head_sha,
+    }  # fmt: skip
+    if record.diff_sha256 is not None:
+        inputs["diff_sha256"] = record.diff_sha256
+    if record.commit_sha is not None:
+        inputs["commit_sha"] = record.commit_sha
+    try:  # the record is already done: a failed append is a warning, never the exit code
+        ctx.audit.decision(
+            "confirm", record.pr, {"status": "ok", "exit_code": 0}, inputs=inputs,
+            decision_ids=ctx.decision_ids,
+        )  # fmt: skip
+    except (OSError, ValueError):
+        if ctx.log is not None:
+            ctx.log.warning("confirm_audit_failed", pr=record.pr, key=record.id)
+        else:
+            sys.stderr.write(f"warning: {record.id}: the confirm decision record was not written\n")
+    doc = _result(record, ctx, dry_run=False, error=None, threads_resolved=done.threads_resolved)
+    n = doc["replies_posted"]
+    text = sanitize_line(f"{record.id}: confirmed, {n} reply(ies) posted") + "\n"
+    return Outcome(doc, text)
 
 
 def cleaned_message(ctx: Context, raw: str) -> CleanedMessage:
@@ -490,7 +546,7 @@ def _dry_run(
             " push the kept commit when nothing did, else return the record to pending"
         )
     elif action != "full_order":
-        plan.append(f"resume a {record.state} record (needs {NEXT_ISSUES})")
+        plan.append("resume at the replies: read the comments once, then post the open replies")
     else:
         if _expired(record, _now(store)):
             raise _refusal_expired(record)

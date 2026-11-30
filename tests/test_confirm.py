@@ -5,6 +5,7 @@ the sibling fakes and a real local bare repository for ``ls-remote``. Steps 4 an
 # ruff: noqa: F811
 from __future__ import annotations
 
+import hashlib
 import io
 import sys
 import time
@@ -18,6 +19,8 @@ from review_respond import confirm as confirm_mod
 from review_respond import deps, recordcmd
 from review_respond.artifact import Artifact, Reply
 from review_respond.confirmlive import probe_checkout
+from review_respond.errors import CliError
+from review_respond.handled import body_digest
 from review_respond.pending import get_record, insert_record, new_record_id, store_files
 from review_respond.store import pr_digest, pr_lease_key
 from tests.harness import builders
@@ -168,6 +171,56 @@ def script_comments(world: World, threads: list[dict[str, Any]] | None = None, *
     )  # fmt: skip
 
 
+BODIES = {C1: "Rename.", C2: "Rename too."}
+
+
+def key_of(rid: str, comment_id: str) -> str:
+    return f"respond:{rid}:{hashlib.sha256(comment_id.encode()).hexdigest()[:20]}"
+
+
+def deliver(world: World, bodies: dict[str, str] | None = None) -> None:
+    """What the round delivered: the comment rows hold the hash of the bodies the fakes serve."""
+    for cid, body in (bodies or BODIES).items():
+        digest = body_digest(body)
+        sql(
+            world,
+            "UPDATE comments SET delivered_sha256 = ?, handled_sha256 = ?"
+            " WHERE pr = ? AND comment_id = ?",
+            digest, digest, PR7, cid,
+        )  # fmt: skip
+
+
+def reply_doc(to: str, key: str, *, threaded: bool = True, already: bool = False) -> dict[str, Any]:
+    return {
+        "pr": PR7, "action": "reply", "dry_run": False, "dedupe_key": key, "head_sha": "e" * 40,
+        "base_ref": "main", "mentions_neutralized": [], "plan_sha256": "0" * 64,
+        "ids": ["gh:rc:new1"], "thread_ids": [], "review_id": None, "already_posted": already,
+        "follow_up_done": False, "neutralized_lines": 0, "markers_removed": 0, "warnings": [],
+        "to": to, "threaded": threaded, "plan": None,
+    }  # fmt: skip
+
+
+def script_reply(
+    world: World, rid: str, to: str, *, exit: int = 0, error: dict[str, Any] | None = None,
+    times: int | None = 1, **kw: Any,
+) -> None:  # fmt: skip
+    match = {"positionals": {"pr": PR7}, "flags": {"--to": to}}
+    if exit == 0:
+        doc = reply_doc(to, key_of(rid, to), **kw)
+    else:
+        doc = {"error": {"code": "upstream_error", "message": "m", **(error or {})}}
+    world.fakes.script("pr-comment", "reply", json=doc, exit=exit, match=match, times=times)
+
+
+def stop_at_replies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """End the command where steps 8 and 9 start (they are ``tests/test_confirm_replies.py``)."""
+
+    def reached(*args: Any, **kw: Any) -> Any:
+        raise CliError("internal", "the replies step was reached")
+
+    monkeypatch.setattr(confirm_mod, "_replies", reached)
+
+
 def rec(h: Harness, rid: str) -> Any:
     found = get_record(h.store.conn, rid)
     assert found is not None
@@ -295,10 +348,13 @@ def test_y_or_yes_goes_on_to_the_live_reads(
     rid = arm(world, seeded, diff=False)
     monkeypatch.setattr(confirm_mod, "stdin_is_tty", lambda: True)
     monkeypatch.setattr(sys, "stdin", io.StringIO(answer))
+    deliver(world)
     script_pr(world)
     script_comments(world)
+    script_reply(world, rid, C1)
+    script_reply(world, rid, C2)
     code, doc, _ = confirm(capsys, rid, config, "--actor", "human:tester")
-    assert code == 1 and "needs" in doc["error"]["message"]  # the seam: steps 6 to 9 are #33-#35
+    assert code == 0 and doc["state"] == "done"
 
 
 def test_an_old_git_is_tool_too_old_before_anything_is_read(
@@ -395,14 +451,16 @@ def test_a_record_that_is_not_pending_refuses_per_the_table(
     assert rec(seeded, rid).state == state_
 
 
-@pytest.mark.parametrize("state_", ["pushed"])
-def test_a_record_past_pending_stops_at_the_later_issues_seam(
-    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness, state_: str
-) -> None:
+def test_a_pushed_record_goes_on_at_the_replies(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
     rid = arm(world, seeded)
-    set_state(world, rid, state_)
+    set_state(world, rid, "pushed")
+    stop_at_replies(monkeypatch)
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
-    assert code == 1 and rec(seeded, rid).state == state_
+    assert code == 1 and "replies step" in doc["error"]["message"]
+    assert rec(seeded, rid).state == "pushed" and fc(world, "forgectl") == []
 
 
 def test_a_held_pr_lease_is_busy(
@@ -599,19 +657,24 @@ def test_a_late_push_of_ours_makes_the_record_pushed(
     script_pr(world, head_sha=S1)
     script_locate(world, make_remote(world))
     script_comments(world)
+    deliver(world)
+    script_reply(world, rid, C1)
+    script_reply(world, rid, C2)
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     got = rec(seeded, rid)
-    assert got.state == "pushed" and got.commit_sha == S1  # then Replies: the seam (#35)
-    assert code == 1
+    assert got.state == "done" and got.commit_sha == S1 and code == 0  # then Replies
     assert len(fc(world, "forgectl", "comments")) == 1  # read once for Replies
     assert [(e["from"], e["to"]) for e in log_lines(world) if e["event"] == "pending_state"] == [
-        ("pending", "pushed")
+        ("pending", "pushed"),
+        ("pushed", "done"),
     ]
 
 
 def test_a_head_ahead_of_our_commit_is_a_late_push_by_compare(
-    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
-) -> None:
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    stop_at_replies(monkeypatch)
     rid = arm(world, seeded)
     sql(world, "UPDATE records SET commit_shas = ? WHERE id = ?", f'["{S1}"]', rid)
     script_pr(world, head_sha=S2)
@@ -625,8 +688,10 @@ def test_a_head_ahead_of_our_commit_is_a_late_push_by_compare(
 
 
 def test_a_head_identical_to_our_commit_by_compare_is_a_late_push(
-    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
-) -> None:
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    stop_at_replies(monkeypatch)
     rid = arm(world, seeded)
     sql(world, "UPDATE records SET commit_shas = ? WHERE id = ?", f'["{S1}"]', rid)
     script_pr(world, head_sha=S2)
@@ -735,15 +800,18 @@ def test_a_record_without_a_diff_reads_no_remote_and_ignores_the_head(
     rid = arm(world, seeded, diff=False)
     script_pr(world, head_sha=S1, head_ref="main")
     script_comments(world)
+    deliver(world)
+    script_reply(world, rid, C1)
+    script_reply(world, rid, C2)
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
-    assert code == 1 and "needs" in doc["error"]["message"]  # reached the seam
+    assert code == 0 and doc["state"] == "done"  # a head ahead of a diff-less record is fine
     assert fc(world, "wtctl", "locate") == []
 
 
-# ---- step 2: the comments (each confirm step reads them once; nothing is skipped here) ---------
+# ---- step 2: the comments (read once per call; the skip rules are test_confirm_replies.py) ----
 
 
-def test_the_comments_are_read_once_and_a_resolved_thread_or_deleted_comment_changes_nothing(
+def test_the_comments_are_read_once_and_a_resolved_thread_or_deleted_comment_is_skipped(
     world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
 ) -> None:
     rid = arm(world, seeded, diff=False)
@@ -751,10 +819,9 @@ def test_the_comments_are_read_once_and_a_resolved_thread_or_deleted_comment_cha
     script_comments(
         world, [builders.thread("gh:rt:t1", [builders.comment(C1, "Rename.")], resolved=True)]
     )  # C2 deleted, t1 resolved
-    before = sql(world, "SELECT * FROM record_replies ORDER BY position")
+    deliver(world)
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
-    assert code == 1  # the seam, not a refusal
-    assert sql(world, "SELECT * FROM record_replies ORDER BY position") == before  # #35 skips
+    assert code == 0 and doc["replies_skipped"] == 2 and fc(world, "pr-comment") == []
     assert len(fc(world, "forgectl", "comments")) == 1
 
 
@@ -779,8 +846,8 @@ def test_no_comment_read_when_no_reply_is_open(
     rid = arm(world, seeded, diff=False)
     sql(world, "UPDATE record_replies SET status = 'posted' WHERE record = ?", rid)
     script_pr(world)
-    code, _, _ = confirm(capsys, rid, config, *HUMAN)
-    assert code == 1 and fc(world, "forgectl", "comments") == []
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 0 and doc["state"] == "done" and fc(world, "forgectl", "comments") == []
 
 
 # ---- step 4 (the CLI half): the round throwaway and the fork ------------------------------

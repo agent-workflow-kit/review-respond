@@ -22,8 +22,8 @@ The one outward-facing, irreversible step. What keeps it safe:
 - A token never appears in argv (it rides the hardened environment) nor in a message: text a host
   produced is scrubbed of every secret, sanitized and cut before it is shown.
 
-Credentials: ``pushcreds``. Seam: after a successful push the command stops at the Replies loop,
-TODO(#35).
+Credentials: ``pushcreds``. After a successful push ``confirm`` goes on at the Replies
+(``confirmreply``).
 """
 
 from __future__ import annotations
