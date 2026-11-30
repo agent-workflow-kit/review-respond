@@ -8,7 +8,7 @@ review-respond answers review comments on pull requests and merge requests that 
 
 The result is a pending confirmation. `confirm` shows you the diff, then copies only the listed files into a second, clean throwaway, commits there with your identity through hardened git, pushes fast-forward only to the PR head ref, and posts the replies through pr-comment. Every pending confirmation needs a human `confirm`; there is no automatic mode in 0.x.
 
-A PR whose head lives in a fork gets no round of any kind in 0.x. Review bodies (forgectl `reviews`) are not read in 0.x; inline and general comments are.
+A PR whose head lives in a fork gets no round of any kind in 0.x. Review bodies (forgectl `reviews`) are not read in 0.x; inline and general comments are. 1.x reads them when you opt in ([Review bodies (1.x)](#review-bodies-1x)).
 
 review-respond works standalone: forgectl, agent-spawn, pr-comment, wtctl and git are required; jobsctl is optional.
 
@@ -897,6 +897,58 @@ Every call has a timeout (60 s for a local command, 120 s for `push` and `ls-rem
 The vector tests against real git are `live` (`tests/test_hgit_vectors.py`, run with `pytest -m live`), as the plan lists them; the argv, refusal and correction tests, and a smoke run against real git, run in CI (`tests/test_hgit.py`).
 
 A `live` regression test of the recipe is required, on the git floor before 1.0.
+
+## Review bodies (1.x)
+
+Designed, not implemented (decisions D-31 to D-40 in [`design.md`](design.md#1x-review-bodies-46)). Every rule in this section applies only to a repo whose `review_bodies.enabled` is true; with it false (the default) review-respond makes no `forgectl reviews` call and behaves as 0.x. Rules not named here (settle, due rule, rounds, the record, confirm order, hooks, cleanup) apply to a review body as to a general comment. GitLab has no review objects (forgectl's `reviews` is always empty there; a GitLab review's text is a discussion note that `comments` already returns), so the source changes nothing on GitLab.
+
+### Review bodies: config
+
+| Key | Default | Meaning |
+|---|---|---|
+| `review_bodies.enabled` | `false` | read review bodies as comments |
+| `review_bodies.states` | `[changes_requested, commented]` | review states whose body is eligible; a subset of `approved`, `changes_requested`, `commented`, `dismissed`, not empty |
+
+`repos.<id>.review_bodies` (the same two keys) replaces the global object for that repo; a key left out inherits. Both are config-file only (no `REVIEW_RESPOND_*` variable). The minimum forgectl rises to the release that reports `minimized` on reviews (a cross-tool need, design D-36); `validate` checks it only when the source is on for some repo.
+
+### Review bodies: detection
+
+```text
+read_comments(pr):                        # 0.x steps unchanged, then, when the source is on for pr's repo:
+   forgectl reviews <pr> --json            # checked against its pinned schema like every forgectl answer
+   failed or bad_output: review records unchanged; warning reviews_read_failed (key: the PR digest); the comment read stands
+   upsert every review with a non-empty body (Handled set); complete: true: a stored review absent from it -> deleted
+   when the source is off for pr's repo: clear the repo's review_bodies_since; its unhandled review records -> seen
+```
+
+The reviews read costs 1 more in the budget estimate (`2 + stored records / 100`). Its `complete: false` marks nothing deleted and is not a failure. `records_current` and `last_comments_read_at` follow the comment read alone. `latest_by_reviewer`, `review_decision` and the approval counts of the answer are not used.
+
+### Review bodies: eligibility
+
+A review body is eligible by rules 1 to 3 of Eligibility (own, bot, unknown author, `reviewers` or write access, the same access cache and budget) and these: its `state` is in `review_bodies.states` (else reason `review_state`), it is not minimized (reason `minimized`), and its body is not empty by the artifact's reply-body emptiness rule (reason `empty_body`; a review whose body is empty when first seen is not stored at all). Rule 4 (the PR) applies; rule 5's thread part does not (a review has no thread). The reporting order is `unknown_author`, `own`, `bot`, `minimized`, `empty_body`, `review_state`, then the access reasons. A state is re-read on every read: a `changes_requested` review that is dismissed becomes ineligible (`review_state`, under the default list) and so is never delivered if it was still unhandled. `attention.ineligible_comment` covers review bodies as comments.
+
+### Review bodies: handled set
+
+A review body is a comment record with `kind: review`, the id `gh:r:<node>`, `thread_id`, `path` and `line` null, `review_state` the latest state read, `created_at` the review's `submitted_at`, and the body hash of forgectl's `body`. The states and rows of Handled set apply, with these differences:
+
+- First sight: a review whose `submitted_at` is before the repo's `review_bodies_since` (the local start of the first command that read reviews of that repo, stored per repo) is `seen`; any later one is `unhandled`.
+- The resolution rows never apply. The edit row (`handled` to `unhandled`) reads "still eligible" for "its thread is unresolved".
+- A state change alone is not an edit: it changes `review_state` and eligibility, never `edited`, `settle_ts` or a pending reply.
+- Turning the source off for a repo (seen by the next read of one of its PRs) clears `review_bodies_since` and moves its `unhandled` review records to `seen`; `delivered` and `handled` ones are left to their rounds and records. Turning it on again sets a new watermark, so nothing written while it was off is answered.
+
+### Review bodies: prompt
+
+Review bodies go in the same fence as comments, ordered by `settle_ts` with ties broken by kind (`review` first) and then id. A review body's header line is `review id=... author=... edited=true state=... commit=...` (`state` the review state, `commit` the review's 40-hex commit sha or the bare word `none`), followed by its body with the same bar prefix, the same sanitizer and the same 16 KiB cut. While the source is on for the repo, an inline comment's header gains `review=<id>` when forgectl names its review (stored with the comment record from 1.x on). Nothing else in the prompt changes.
+
+### Review bodies: replies
+
+A reply to a review body is posted as in Replies with `--to <the gh:r: id>`; pr-comment posts a new general comment and reports `threaded: false`. The dedupe key, statuses and exit mapping are unchanged. The skip rule reads `forgectl reviews <pr>` once per `confirm` call, only when an open reply targets a review id (a failed read: exit 12 `lower_failed`, statuses unchanged): a review absent from a complete read is `skipped` (`comment_deleted`), absent from an incomplete one stays `pending`, a body hash other than `delivered_sha256` is `skipped` (`comment_edited`); the review's state never skips a reply. `resolve_after_confirm` skips review replies (no thread). The bundled skill tells the agent that a reply to a review body appears as a standalone comment.
+
+### Review bodies: output
+
+- Every comment record (`show --json`) gains `kind` (`comment` or `review`) and `review_state` (one of the four states, null for `kind: comment`); `schemas/defs.json` `ineligible_reason` gains `review_state` and `empty_body`. Both are additive and appear on every record once 1.x ships.
+- `list` counts, `nothing_to_respond`, `respond --dry-run`, `no_reply_comment_ids` and the hook payloads' `comment_count` include review bodies like comments. No hook payload key, audit field, log event field or artifact key is added; the log gains the warning code `reviews_read_failed`.
+- The artifact is unchanged: a reply's `comment_id` may be a delivered `gh:r:` id, which the existing comment-id pattern accepts.
 
 ## Upgrades
 

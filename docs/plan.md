@@ -77,9 +77,25 @@ This plan implements [`interface.md`](interface.md) and [`design.md`](design.md)
 **Tests**: the `live` suite; a manual end-to-end round on a real PR.
 **Status**: Not Started
 
+## Stage 7 (1.x): Review bodies (#46)
+
+**Goal**: With `review_bodies.enabled` on, review bodies are answered like general comments ([Review bodies (1.x)](interface.md#review-bodies-1x), design D-31 to D-40); with it off nothing changes.
+**Success Criteria**: every 0.x golden and test passes unchanged with the source off; with it on, a review body is detected, settles, is delivered, answered and replied to as a general comment, and the skip rules hold.
+**Tests**: per child issue below; a full process round with one review body and one inline comment of the same review.
+**Status**: Not Started (design done; 7.2 waits for the forgectl `minimized` release)
+
+Child issues, in order:
+
+1. **7.1 Config, schemas and migration.** `review_bodies` (global and per repo) in `config.py`, `schemas/config.json` and `config.example.yaml`; `kind`, `review_state` and `review_id` columns on `comments` and a `review_bodies_since` table keyed by repo (additive migration); `comment_record` and `ineligible_reason` in `schemas/defs.json`; `show` prints `kind` and `review_state`. Depends on: none. Acceptance: 0.x goldens differ only by the two new members; config errors name the key; a `REVIEW_RESPOND_REVIEW_BODIES__ENABLED` variable is ignored with `env_ignored`. Tests: config golden cases, migration up from the 0.x schema, schema validation of the new members.
+2. **7.2 forgectl `reviews` in the fake, the gateway and the pin.** Re-pin forgectl at the release that reports `minimized` on reviews and raise the minimum; add a strict `reviews` subcommand to `tests/fakebin/forgectl`; `gateway.forgectl.reviews`. Depends on: 7.1 and the forgectl release. Acceptance: the fake refuses what forgectl refuses; an answer with a missing or extra member is `bad_output`; `validate` checks the new minimum only when the source is on. Tests: fake contract tests; pinned-schema checks.
+3. **7.3 Detection, eligibility and the handled set.** The second read in `read_comments`, the per-repo watermark, eligibility (state list, `empty_body`, `minimized`, reporting order), edits, deletions on complete reads only, the off-switch rule, the budget estimate and `reviews_read_failed`. Depends on: 7.2. Acceptance: every rule of Review bodies: detection, eligibility and handled set has a test; a reviews read that fails or is incomplete never changes the comment path. Tests: on, off, on again with reviews written in between (none answered); dismissed while unhandled; edited after handled; a body that becomes empty; an empty-body review gaining text.
+4. **7.4 Prompt and skill.** The `review` header, the `review=` attribute on inline comments, the tie order, and the bundled skill's sentence on standalone review replies. Depends on: 7.3. Acceptance: prompt goldens with and without the source; fence-breakout and invisible-character fixtures inside a review body. Tests: prompt goldens; the marker test still passes.
+5. **7.5 Replies at confirm.** The conditional `forgectl reviews` read, the skip rules for review ids, no resolve for them. Depends on: 7.3. Acceptance: deleted, edited and dismissed review bodies at confirm give `comment_deleted`, `comment_edited` and a posted reply; a failed reviews read exits 12 with statuses unchanged; crash recovery tests still pass. Tests: process tests with fake forgectl and pr-comment.
+6. **7.6 Live checks and docs.** V-20 to V-22 as `live` or spike checks on GitHub (read-only, and one reply on a test PR); the README section on opting in. Depends on: 7.5. Acceptance: the live-verification rows are updated with results; a real round answers one review body.
+
 ## Version roadmap
 
 - **0.x** is stages 0 to 6. Any breaking change before 1.0 is a `feat` whose title names the break.
 - **1.0** requires: the `live` suite green against released versions of forgectl, agent-spawn, pr-comment and wtctl without interface changes; a real round run end to end on the maintainer's machines; the macOS checklist done; a deliberate breaking-change commit declaring the interface stable.
-- **1.x** (additive): the automatic modes with the narrowed rule set recorded in the design (behind an enforced gatectl policy, forking only the original agent, plain-text replies only, exact allowlists); fork PRs (needs a wtctl option to fetch a given ref and the head repository's clone URL from forgectl); review bodies as a comment source; interactive forks once verified; a `browse` TUI after a feature inventory of forgectl's; a per-round cost cap once agent-spawn reports cost; a recipe for wiring pr-watch events to `check`.
+- **1.x** (additive): the automatic modes with the narrowed rule set recorded in the design (behind an enforced gatectl policy, forking only the original agent, plain-text replies only, exact allowlists); fork PRs (needs a wtctl option to fetch a given ref and the head repository's clone URL from forgectl); review bodies as a comment source (Stage 7); interactive forks once verified; a `browse` TUI after a feature inventory of forgectl's; a per-round cost cap once agent-spawn reports cost; a recipe for wiring pr-watch events to `check`.
 - **2.0**: nothing planned.
