@@ -6,7 +6,6 @@ The release gate is opened by the test-only fixture."""
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,7 +14,7 @@ from review_respond import due, respond
 from review_respond.store import Store, open_state_dir
 from tests.harness import builders
 from tests.harness.plugin import World
-from tests.test_check import PR7, script_comments, write_config
+from tests.test_check import PR7, write_config
 from tests.test_job import (  # noqa: F401 - fixtures
     Scene,
     during,
@@ -25,7 +24,7 @@ from tests.test_job import (  # noqa: F401 - fixtures
     script_throwaway,
     script_wait,
 )
-from tests.test_review_bodies_commands import LATER, R1, review, script_reviews
+from tests.test_review_bodies_commands import LATER, R1, review
 
 HEAD = "a" * 40
 

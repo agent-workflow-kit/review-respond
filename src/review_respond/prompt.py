@@ -300,12 +300,12 @@ def build_prompt(
 ) -> BuiltPrompt:
     """Build the prompt of one round.
 
-    ``comments`` are taken oldest first by ``settle_ts`` (ties: a review body first, then id). Selection is
-    deterministic: comments are added whole while the prompt, with the omission marker for the
-    rest, stays within ``limit_bytes`` UTF-8 bytes; the first comment that does not fit and all
-    later ones are omitted. A first comment that does not fit alone has its body cut to what
-    remains (with a visible marker) unless fewer than ``MIN_FIRST_BODY_BYTES`` would be left,
-    which is ``over_limit``. A body over ``MAX_BODY_BYTES`` is cut with a marker and still
+    ``comments`` are taken oldest first by ``settle_ts`` (ties: a review body first, then id).
+    Selection is deterministic: comments are added whole while the prompt, with the omission
+    marker for the rest, stays within ``limit_bytes`` UTF-8 bytes; the first comment that does
+    not fit and all later ones are omitted. A first comment that does not fit alone has its body
+    cut to what remains (with a visible marker) unless fewer than ``MIN_FIRST_BODY_BYTES`` would
+    be left, which is ``over_limit``. A body over ``MAX_BODY_BYTES`` is cut with a marker and still
     delivered. A ``note`` over ``MAX_NOTE_BYTES`` is refused (usage). The nonce comes from
     ``nonce_source`` and is regenerated while it occurs in any text of the prompt.
     """
