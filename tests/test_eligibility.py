@@ -157,6 +157,8 @@ def test_the_reasons_are_the_documented_closed_set() -> None:
         "unknown_access",
         "resolved",
         "minimized",
+        "review_state",
+        "empty_body",
     }
 
 

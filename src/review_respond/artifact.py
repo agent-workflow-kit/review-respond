@@ -286,6 +286,13 @@ def _schema_problem(doc: Any) -> str | None:
 # ---- text rules (shared with `edit`) ------------------------------------------------------
 
 
+def body_is_empty(body: str) -> bool:
+    """True when ``body`` shows nothing: the shared sanitizer marks exactly the characters that
+    show nothing (Cf, Cc, Zl, Zp, Co, Cn, fillers, variation selectors), so a body of only those
+    and whitespace is empty. The reply rule and the review-body rule (``empty_body``) share it."""
+    return all(ch.isspace() or sanitize(ch) != ch for ch in body)
+
+
 def reply_problem(body: str, reply_bytes: int) -> str | None:
     """Why ``body`` is not a valid reply, or None: non-empty, at most ``reply_bytes`` UTF-8 bytes
     (and the schema's 65536 characters), no control character other than tab and line breaks, no
@@ -296,9 +303,7 @@ def reply_problem(body: str, reply_bytes: int) -> str | None:
         return "the reply is not valid UTF-8"
     if size > reply_bytes or len(body) > MAX_BODY_CHARS:
         return f"the reply is larger than {reply_bytes} bytes"
-    # the shared sanitizer marks exactly the characters that show nothing (Cf, Cc, Zl, Zp, Co, Cn,
-    # fillers, variation selectors), so a body of only those and whitespace is empty
-    if all(ch.isspace() or sanitize(ch) != ch for ch in body):
+    if body_is_empty(body):
         return "the reply is empty"
     if _TEXT_CONTROL_RE.search(body):
         return "the reply holds a control character"

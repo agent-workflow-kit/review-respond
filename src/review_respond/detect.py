@@ -28,7 +28,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final
 
-from . import deps
+from . import deps, reviewsrc
 from . import eligibility as rules
 from .audit import LogWriter
 from .config import Config
@@ -519,6 +519,7 @@ class ReadComment:
     path: str | None
     line: int | None
     side: str | None = None  # the thread's side (left or right); only the prompt shows it
+    review_id: str | None = None  # the review the comment belongs to, when forgectl names it
 
 
 @dataclass(frozen=True)
@@ -529,6 +530,12 @@ class CommentRead:
     comments: tuple[ReadComment, ...]
     # comment id -> eligibility (Eligibility); empty on a read that was not judged yet
     verdicts: Mapping[str, Verdict] = field(default_factory=dict[str, Verdict])
+    # 1.x review bodies: the second, independent read. None: the source is off for the repo or the
+    # reviews read failed (the review records are then left as they are and not current).
+    reviews: ReviewRead | None = None
+    review_verdicts: Mapping[str, Verdict] = field(default_factory=dict[str, Verdict])
+    review_since: float | None = None  # the repo's `review_bodies_since` when the read was judged
+    reviews_on: bool = False  # the source was on for the repo when this read was made
 
 
 _THREAD_KEYS: Final = (
@@ -572,7 +579,7 @@ def _parse_comments(result: Result, pr: str) -> CommentRead:
                 raise _Bad("duplicate or too many comments")
             seen.add(comment_id)
             author_id, author_login, author_is_bot = _author(comment.get("author"), "author")
-            _opt_match(comment.get("review_id"), _ID_RE, "review_id")
+            review_id = _opt_match(comment.get("review_id"), _ID_RE, "review_id")
             out.append(
                 ReadComment(
                     id=comment_id,
@@ -591,6 +598,7 @@ def _parse_comments(result: Result, pr: str) -> CommentRead:
                     path=path,
                     line=line,
                     side=side,
+                    review_id=review_id,
                 )
             )
     return CommentRead(pr, head_sha, complete, tuple(out))
@@ -716,9 +724,10 @@ def absent_comment_ids(stored: Collection[str], read: CommentRead) -> set[str]:
 # ---- budget -------------------------------------------------------------------------------
 
 
-def read_cost(stored_comments: int) -> int:
-    """The estimated cost of one comment read: 1 plus 1 per 100 stored comments."""
-    return 1 + max(0, stored_comments) // 100
+def read_cost(stored_comments: int, *, reviews: bool = False) -> int:
+    """The estimated cost of one comment read: 1 plus 1 per 100 stored comments, and 1 more for
+    the second (reviews) read while review bodies are on for the PR's repo."""
+    return 1 + int(reviews) + max(0, stored_comments) // 100
 
 
 def listing_cost(items: int) -> int:
@@ -908,7 +917,7 @@ class Detection:
     def _require(self) -> None:
         """Exit 12 `tool_missing` / `tool_too_old` before the first forgectl call (once)."""
         if not self._checked:
-            deps.require(self.gateway, "forgectl")
+            deps.require(self.gateway, "forgectl", reviews_on=deps.review_bodies_on(self.settings))
             self._checked = True
 
     def _run(self, call: Callable[[], Result]) -> Result | str:
@@ -1048,12 +1057,12 @@ class Detection:
         deferred: list[str] = []
         held: list[str] = []
         work = self._work(host, set(listed))
-        for index, (pr, count) in enumerate(work):
-            cost = read_cost(count)
+        for index, (pr, count, reviews) in enumerate(work):
+            cost = read_cost(count, reviews=reviews)
             # the first read of a pass always goes ahead: a PR whose estimate exceeds the whole
             # budget (or a budget the listing used up) would otherwise never be read
             if attempted and not budget.fits(cost):
-                deferred = [p for p, _ in work[index:]]
+                deferred = [p for p, *_ in work[index:]]
                 break
             with self.pr_scope(pr) as free:
                 if not free:  # another command holds the PR: skipped, not charged
@@ -1090,15 +1099,31 @@ class Detection:
         )
         return [pr for (pr,) in rows if pr not in listed]
 
-    def _work(self, host: str, listed: set[str]) -> list[tuple[str, int]]:
-        """The listed non-fork open PRs, never attempted first, then least recently attempted."""
-        rows = self.lease.store.conn.execute(
-            "SELECT pr, comment_count FROM prs WHERE host = ? AND host_state = 'open'"
+    def _work(self, host: str, listed: set[str]) -> list[tuple[str, int, bool]]:
+        """The listed non-fork open PRs (with the stored record count and whether the reviews
+        read is made for them), never attempted first, then least recently attempted. The record
+        count is the stored comment count plus, while the source is on, the PR's stored review
+        records (the estimate is ``2 + stored records / 100``)."""
+        conn = self.lease.store.conn
+        rows = conn.execute(
+            "SELECT pr, comment_count, repo FROM prs WHERE host = ? AND host_state = 'open'"
             " AND is_fork = 0"
             " ORDER BY last_comments_attempt_at IS NOT NULL, last_comments_attempt_at, pr",
             (host,),
-        )
-        return [(pr, count) for pr, count in rows if pr in listed]
+        ).fetchall()
+        work: list[tuple[str, int, bool]] = []
+        for pr, count, repo in rows:
+            if pr not in listed:
+                continue
+            on = reviewsrc.source_on(self.settings, repo)
+            if on:
+                count += conn.execute(
+                    "SELECT count(*) FROM comments WHERE pr = ? AND kind = 'review'"
+                    " AND state != 'deleted'",
+                    (pr,),
+                ).fetchone()[0]
+            work.append((pr, count, on))
+        return work
 
     def _learn_closed(self, pr: str) -> bool:
         """`forgectl show` for a stored open PR that was not listed. Only the host's `closed` or
@@ -1208,11 +1233,20 @@ class Detection:
         self._require()
         account = self._account_for_judging(row.host)
         self._ensure_installed_at()
+        reviews_on = reviewsrc.source_on(self.settings, row.repo)
         with self.lease.transaction() as conn:
+            # review_records_current is cleared first, always (D-34): only a complete reviews read
+            # whose processing finished sets it again
             conn.execute(
-                "UPDATE prs SET last_comments_attempt_at = ?, rev = rev + 1 WHERE pr = ?",
+                "UPDATE prs SET last_comments_attempt_at = ?, review_records_current = 0,"
+                " rev = rev + 1 WHERE pr = ?",
                 (self._now(), pr),
             )
+            if reviews_on:  # a repo found with the source on and no watermark starts here
+                conn.execute(
+                    "INSERT OR IGNORE INTO review_bodies_since (repo, since) VALUES (?, ?)",
+                    (row.repo, self.started_at.timestamp()),
+                )
         outcome = self._run(lambda: self.gateway.forgectl.comments(pr))
         code = outcome if isinstance(outcome, str) else _failure_code(outcome)
         read: CommentRead | None = None
@@ -1245,7 +1279,16 @@ class Detection:
                     (len(read.comments), pr),
                 )
             stored = get_pr(conn, pr)
-        read = replace(read, verdicts=self._judge(row, read, account))
+        reviews = self._read_reviews(row) if reviews_on else None
+        verdicts, review_verdicts = self._judge(row, read, reviews, account)
+        read = replace(
+            read,
+            verdicts=verdicts,
+            reviews=reviews,
+            review_verdicts=review_verdicts,
+            review_since=reviewsrc.watermark(self.lease.store.conn, row.repo) if reviews else None,
+            reviews_on=reviews_on,
+        )
         # last_comments_read_at was stored above, before on_read records the comments, so it is
         # not proof the records are current: records_current is 0 until HandledSet.record_read
         # applies them (due.py reads that flag).
@@ -1267,9 +1310,30 @@ class Detection:
             )
         return account
 
-    def _judge(self, pr: StoredPr, read: CommentRead, account: str) -> dict[str, Verdict]:
-        """One verdict per comment of a read (Eligibility). The PR itself is open, yours and not a
-        fork here: `read_comments` refuses any other before it reads."""
+    def _read_reviews(self, pr: StoredPr) -> ReviewRead | None:
+        """The second read (D-34): independent of the comment read. A failure of any kind (forgectl
+        failed, bad output, could not run) logs `reviews_read_failed` and returns None: the review
+        records stay as they are and the comment read stands.
+
+        TODO(#109): the PR's backend (github or gitlab, from the listing) is not stored, so a
+        GitLab PR makes a reviews read that is always empty (+1 budget, a warning per pass when it
+        fails); store it and skip the read and its cost for a non-GitHub host before the
+        enabled:true refusal is lifted."""
+        try:
+            return read_pr_reviews(self.gateway, pr.pr)
+        except CliError as error:
+            if error.code != "lower_failed":
+                raise
+            if self.log is not None:
+                self.log.warning("reviews_read_failed", key=pr.digest)
+            return None
+
+    def _judge(
+        self, pr: StoredPr, read: CommentRead, reviews: ReviewRead | None, account: str
+    ) -> tuple[dict[str, Verdict], dict[str, Verdict]]:
+        """One verdict per comment and per review body of a read (Eligibility). The PR itself is
+        open, yours and not a fork here: `read_comments` refuses any other before it reads. The
+        access cache and the budget are shared by both."""
         repo_settings = self.settings.repo_settings(pr.repo)
         reviewers = rules.entry_ids(repo_settings.reviewers, pr.host)
         bot_ids = rules.entry_ids(self.settings.bot_authors, pr.host)
@@ -1291,12 +1355,29 @@ class Detection:
             if verdict is None:
                 verdict = self._write_access(pr, comment, reviewers, asked, budget)
             out[comment.id] = verdict
-        return out
+        review_out: dict[str, Verdict] = {}
+        states = repo_settings.review_bodies_states
+        for review in reviews.reviews if reviews is not None else ():
+            verdict = rules.prejudge_review(
+                author_id=review.author_id,
+                is_bot=review.author_is_bot,
+                body=review.body,
+                minimized=review.minimized,
+                state=review.state,
+                states=states,
+                account_id=account,
+                bot_ids=bot_ids,
+                own_prefix=prefix,
+            )
+            if verdict is None:
+                verdict = self._write_access(pr, review, reviewers, asked, budget)
+            review_out[review.id] = verdict
+        return out, review_out
 
     def _write_access(
         self,
         pr: StoredPr,
-        comment: ReadComment,
+        comment: ReadComment | ReadReview,
         reviewers: frozenset[str],
         asked: dict[tuple[str, str], bool | None],
         budget: Budget,
@@ -1406,7 +1487,7 @@ def read_pr_comments(gateway: Gateway, pr: str) -> CommentRead:
     )
 
 
-# TODO(#107): called from read_comments as the second read (D-34).
+# Called from read_comments as the second read (D-34).
 # TODO(#109): called by confirm for the confirm-time read (D-39).
 def read_pr_reviews(gateway: Gateway, pr: str) -> ReviewRead:
     """``forgectl reviews`` of one PR, checked against its pinned schema (``lower_failed`` on any

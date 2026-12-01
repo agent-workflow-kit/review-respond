@@ -49,6 +49,7 @@ from typing import Any, Final, Protocol
 
 from . import due, lineage, outbox
 from .audit import ROUND_STATES
+from .config import Config
 from .errors import CliError
 from .handled import HandledSet
 from .outcomes import (
@@ -287,9 +288,12 @@ def _scrub(text: str | None) -> str | None:
 
 
 class Rounds:
-    def __init__(self, lease: Lease, *, log: _Log | None = None) -> None:
+    def __init__(
+        self, lease: Lease, *, log: _Log | None = None, config: Config | None = None
+    ) -> None:
         self.lease = lease
         self.log = log
+        self._config = config  # the source switch of the PR's repo, for a block's comment set
         self._handled = HandledSet(lease)
 
     # -- plumbing ---------------------------------------------------------------------------
@@ -343,7 +347,7 @@ class Rounds:
     def _block(self, conn: sqlite3.Connection, row: RoundRow, reason: str) -> bool:
         """Set the PR's block; True when this call set it (an existing block stays)."""
         return due.set_block_in(
-            conn, row.pr, reason, due.eligible_ids(conn, row.pr), now=self._now()
+            conn, row.pr, reason, due.block_ids(conn, row.pr, self._config), now=self._now()
         )
 
     def _end(

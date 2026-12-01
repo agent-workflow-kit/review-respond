@@ -392,7 +392,14 @@ def _update(
         )
 
 
-def apply_verdict(conn: sqlite3.Connection, pr: str, verdict: PreResult, *, now: float) -> bool:
+def apply_verdict(
+    conn: sqlite3.Connection,
+    pr: str,
+    verdict: PreResult,
+    *,
+    now: float,
+    config: Config | None = None,
+) -> bool:
     """A ``pre-round`` veto or escalation, in the caller's transaction: the PR gets block
     ``hook_vetoed`` or ``hook_escalated`` when it has no block (an existing block stays), and a
     new ``hook_escalated`` block queues ``post-attention`` ``escalated`` (cause ``hook``). True
@@ -401,7 +408,7 @@ def apply_verdict(conn: sqlite3.Connection, pr: str, verdict: PreResult, *, now:
     if verdict.verdict not in ("veto", "escalate"):
         raise ValueError("only a veto or an escalation blocks")
     reason = "hook_vetoed" if verdict.verdict == "veto" else "hook_escalated"
-    new = due.set_block_in(conn, pr, reason, due.eligible_ids(conn, pr), now=now)
+    new = due.set_block_in(conn, pr, reason, due.block_ids(conn, pr, config), now=now)
     if new and reason == "hook_escalated":
         outbox.queue_attention(
             conn, object_type="pr", object_id=pr, reason="escalated",

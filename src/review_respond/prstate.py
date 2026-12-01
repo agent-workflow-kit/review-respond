@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
 
-from . import due, pending, rounds
+from . import due, pending, reviewsrc, rounds
 from .audit import format_ts
 from .config import Config
 from .detect import StoredPr, get_pr
@@ -60,18 +60,24 @@ def derive(conn: sqlite3.Connection, config: Config, pr: str, now: float) -> Der
     return Derived(state, reason, inputs)
 
 
-def counts(conn: sqlite3.Connection, pr: str) -> dict[str, int]:
+def counts(conn: sqlite3.Connection, pr: str, *, reviews_on: bool = False) -> dict[str, int]:
     """Comment counts of a PR. `unhandled` and `seen` count eligible comments only; `ineligible`
     counts every recorded ineligible comment still on the host and `edited` those flagged edited
-    (a deleted comment counts nowhere)."""
+    (a deleted comment counts nowhere). Review bodies (1.x) are counted like comments while the
+    source is on for the repo (``reviews_on``); `unhandled` and `seen` also need the PR's review
+    records to be current (``reviewsrc.visible``)."""
+    visible, flag = reviewsrc.visible(conn, on=reviews_on)
+    # the ineligible and edited counts need only the source to be on (a review whose records are
+    # stale still counts as a record, not as work)
+    on = "(kind = 'comment' OR ? = 1)" if reviewsrc.migrated(conn) else "1 = ?"
     row = conn.execute(
         "SELECT"
-        " coalesce(sum(state = 'unhandled' AND eligible = 1), 0),"
-        " coalesce(sum(state = 'seen' AND eligible = 1), 0),"
-        " coalesce(sum(state != 'deleted' AND eligible = 0), 0),"
-        " coalesce(sum(state != 'deleted' AND edited = 1), 0)"
+        f" coalesce(sum(state = 'unhandled' AND eligible = 1 AND {visible}), 0),"
+        f" coalesce(sum(state = 'seen' AND eligible = 1 AND {visible}), 0),"
+        f" coalesce(sum(state != 'deleted' AND eligible = 0 AND {on}), 0),"
+        f" coalesce(sum(state != 'deleted' AND edited = 1 AND {on}), 0)"
         " FROM comments WHERE pr = ?",
-        (pr,),
+        (flag, flag, flag, flag, pr),
     ).fetchone()
     return {"unhandled": row[0], "seen": row[1], "ineligible": row[2], "edited": row[3]}
 
@@ -95,7 +101,7 @@ def pr_object(
         "is_fork": stored.is_fork,
         "base_agent": base or None,
         "rounds": rounds.count_rounds(conn, stored.pr),
-        **counts(conn, stored.pr),
+        **counts(conn, stored.pr, reviews_on=reviewsrc.source_on(config, stored.repo)),
         "pending_id": pending.open_record_id(conn, stored.pr),
         "updated": host_ts(stored.updated_at),
     }

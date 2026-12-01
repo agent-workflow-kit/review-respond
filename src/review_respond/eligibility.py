@@ -16,6 +16,8 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Final
 
+from .artifact import body_is_empty
+
 REASONS: Final = (
     "own",
     "bot",
@@ -24,6 +26,8 @@ REASONS: Final = (
     "unknown_access",
     "resolved",
     "minimized",
+    "review_state",  # 1.x: a review body whose state is not in `review_bodies.states`
+    "empty_body",  # 1.x: a stored review body that now shows nothing
 )
 MARKER: Final = "<!-- pr-comment:v1 -->"  # the attribution marker of pr-comment footers
 LOOKUP_COST: Final = 2  # one `forgectl access` is two host requests
@@ -106,6 +110,34 @@ def prejudge(
         return ineligible("resolved")
     if minimized:
         return ineligible("minimized")
+    return None
+
+
+def prejudge_review(
+    *,
+    author_id: str | None,
+    is_bot: bool | None,
+    body: str,
+    minimized: bool,
+    state: str,
+    states: Collection[str],
+    account_id: str,
+    bot_ids: frozenset[str],
+    own_prefix: str | None,
+) -> Verdict | None:
+    """``prejudge`` for a review body (1.x). The reporting order is `unknown_author`, `own`,
+    `bot`, `minimized`, `empty_body`, `review_state`, then the access reasons (decided by the
+    caller, which returns None here for). A review has no thread, so `resolved` never applies."""
+    verdict = prejudge(
+        author_id=author_id, is_bot=is_bot, body=body, resolved=False, minimized=minimized,
+        account_id=account_id, bot_ids=bot_ids, own_prefix=own_prefix,
+    )  # fmt: skip
+    if verdict is not None:
+        return verdict
+    if body_is_empty(body):
+        return ineligible("empty_body")
+    if state not in states:
+        return ineligible("review_state")
     return None
 
 

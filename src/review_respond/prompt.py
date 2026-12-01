@@ -232,8 +232,7 @@ def _render_comment(c: PromptComment, cap: int) -> tuple[str, bool]:
     )
     if c.edited:
         head += " edited=true"
-    # TODO(#107): review rows store thread_id as ''; normalize to None here.
-    if c.thread_id is not None:
+    if c.thread_id:  # None or '' (a review body has no thread) prints no `thread=`
         head += _field("thread", c.thread_id)
     if c.reply_to is not None:
         head += _field("reply_to", c.reply_to)

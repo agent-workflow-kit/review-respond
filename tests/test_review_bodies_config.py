@@ -525,12 +525,12 @@ def test_a_review_record_validates_with_a_null_thread() -> None:
     )
 
 
-def test_the_schema_reasons_hold_the_code_reasons_and_the_two_new_ones() -> None:
+def test_the_schema_reasons_are_exactly_the_code_reasons() -> None:
     from review_respond.eligibility import REASONS
 
     schema = json.loads((ROOT / "schemas" / "defs.json").read_text())
     enum = set(schema["$defs"]["ineligible_reason"]["enum"])
-    assert enum == set(REASONS) | {"review_state", "empty_body"}  # TODO(#107): produced there
+    assert enum == set(REASONS)
 
 
 def test_defaults_do_not_change_the_config_hash(tmp_path: Path) -> None:

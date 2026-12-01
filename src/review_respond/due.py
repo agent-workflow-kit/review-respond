@@ -41,7 +41,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Final
 
-from . import outbox
+from . import outbox, reviewsrc
 from .config import Config
 from .durations import duration_ms
 from .errors import CliError
@@ -117,6 +117,15 @@ class DueInputs:
     now: float
     eligible: tuple[Candidate, ...]
     facts: RoundFacts
+    # 1.x: review bodies are on for the PR's repo in the current config. A review record counts
+    # only then and only while the PR's `review_records_current` is set (reviewsrc.visible).
+    reviews_on: bool = False
+    # the ids a stored block's hash covers (``block_ids``); None: the ids of ``eligible``
+    block_ids: tuple[str, ...] | None = None
+
+    @property
+    def block_set(self) -> tuple[str, ...]:
+        return self.block_ids if self.block_ids is not None else tuple(c.id for c in self.eligible)
 
 
 @dataclass(frozen=True)
@@ -189,7 +198,7 @@ def decide(i: DueInputs) -> Decision:
     clear: str | None = None
     if block is not None:
         if block.reason == "hook_vetoed" and (
-            block.comment_set_sha256 != comment_set_sha256(c.id for c in i.eligible)
+            block.comment_set_sha256 != comment_set_sha256(i.block_set)
             # an edit restarts settle_ts, so an edited comment is newer than the block
             or any(c.settle_ts > block.set_at for c in i.eligible)
         ):
@@ -345,7 +354,9 @@ def apply(lease: Lease, pr: str, i: DueInputs) -> Applied:
             return Applied(False, "stale_records")
         if _parse_block(row[1]) != i.block:
             return Applied(False, "block_changed")
-        if [cid for cid, *_ in _eligible_rows(conn, pr)] != [c.id for c in i.eligible]:
+        if [cid for cid, *_ in _eligible_rows(conn, pr, i.reviews_on)] != [
+            c.id for c in i.eligible
+        ]:
             return Applied(False, "stale")
         rev = row[0]
         if decision.clear is not None:
@@ -357,7 +368,7 @@ def apply(lease: Lease, pr: str, i: DueInputs) -> Applied:
             doc = {
                 "reason": decision.set_block,
                 "set_at": lease.store.clock.now().timestamp(),
-                "comment_set_sha256": comment_set_sha256(c.id for c in i.eligible),
+                "comment_set_sha256": comment_set_sha256(i.block_set),
             }
             if not cas_update(
                 conn, "prs", "pr", pr, rev, {"block": json.dumps(doc, separators=(",", ":"))}
@@ -381,19 +392,48 @@ def apply(lease: Lease, pr: str, i: DueInputs) -> Applied:
 # ---- from the stored rows ------------------------------------------------------------------------
 
 
-def _eligible_rows(conn: sqlite3.Connection, pr: str) -> list[tuple[str, float, float]]:
-    """(id, settle_ts, unhandled_since) of the eligible unhandled comments, oldest settle first."""
+def _eligible_rows(
+    conn: sqlite3.Connection, pr: str, reviews_on: bool, *, current: bool = True
+) -> list[tuple[str, float, float]]:
+    """(id, settle_ts, unhandled_since) of the eligible unhandled comments, oldest settle first.
+    Review bodies count only while the source is on for the repo and the PR's review records are
+    current (``reviewsrc.visible``).
+
+    TODO(#108): until #108 a review-only PR is due, `check` starts a round per pass and the job
+    cancels it nothing_to_respond (not counted); #109 must not lift the enabled:true refusal
+    before #108."""
+    visible, flag = reviewsrc.visible(conn, on=reviews_on, current=current)
     rows = conn.execute(
         "SELECT comment_id, body_seen_at, coalesce(unhandled_since, first_seen_at) FROM comments"
-        " WHERE pr = ? AND state = 'unhandled' AND eligible = 1 ORDER BY body_seen_at, comment_id",
-        (pr,),
+        f" WHERE pr = ? AND state = 'unhandled' AND eligible = 1 AND {visible}"
+        " ORDER BY body_seen_at, comment_id",
+        (pr, flag),
     ).fetchall()
     return [(r[0], r[1], r[2]) for r in rows]
 
 
-def eligible_ids(conn: sqlite3.Connection, pr: str) -> list[str]:
-    """The ids of the eligible unhandled comments (the set a block's hash covers)."""
-    return [cid for cid, *_ in _eligible_rows(conn, pr)]
+def eligible_ids(conn: sqlite3.Connection, pr: str, config: Config | None = None) -> list[str]:
+    """The ids of the eligible unhandled comments. Review bodies count while the PR's review
+    records are current; with ``config`` the source must also be on (without it, it is taken as
+    on)."""
+    return [cid for cid, *_ in _eligible_rows(conn, pr, _reviews_on(conn, pr, config))]
+
+
+def block_ids(conn: sqlite3.Connection, pr: str, config: Config | None = None) -> list[str]:
+    """The ids a block's ``comment_set_sha256`` covers: the eligible unhandled comments, review
+    bodies included while the source is on for the repo and whatever the PR's
+    ``review_records_current`` says, so a failed or incomplete reviews read never changes a stored
+    block (D-34)."""
+    return [
+        cid for cid, *_ in _eligible_rows(conn, pr, _reviews_on(conn, pr, config), current=False)
+    ]
+
+
+def _reviews_on(conn: sqlite3.Connection, pr: str, config: Config | None) -> bool:
+    if config is None:
+        return True
+    row = conn.execute("SELECT repo FROM prs WHERE pr = ?", (pr,)).fetchone()
+    return row is not None and reviewsrc.source_on(config, row[0])
 
 
 def load_inputs(
@@ -416,6 +456,11 @@ def load_inputs(
         max_rounds=settings.max_rounds,
         settle_seconds=settle_seconds(settings.settle),
         now=now,
-        eligible=tuple(Candidate(cid, ts, first) for cid, ts, first in _eligible_rows(conn, pr)),
+        eligible=tuple(
+            Candidate(cid, ts, first)
+            for cid, ts, first in _eligible_rows(conn, pr, settings.review_bodies_enabled)
+        ),
         facts=facts,
+        reviews_on=settings.review_bodies_enabled,
+        block_ids=tuple(block_ids(conn, pr, config)),
     )

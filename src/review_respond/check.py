@@ -47,7 +47,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import due, lineage, outbox, pending, prstate, recordend, rounds
+from . import due, lineage, outbox, pending, prstate, recordend, reviewsrc, rounds
 from .audit import format_ts
 from .cleanup import Cleanup
 from .config import Config
@@ -236,7 +236,7 @@ class _Pass:
         """``resolve_base`` for a PR the due rule would reach its agent condition for. False when
         agent-spawn could not be read (nothing is decided for the PR in this pass)."""
         conn = self.store.conn
-        if stored.is_fork or not due.eligible_ids(conn, stored.pr):
+        if stored.is_fork or not due.eligible_ids(conn, stored.pr, self.settings):
             return True
         if not conn.execute(
             "SELECT records_current FROM prs WHERE pr = ?", (stored.pr,)
@@ -341,14 +341,14 @@ class _Pass:
         verdict = self.hooks.run_pre("pre-round", payload)
         if not verdict.proceeds:
             with lease.transaction() as tx:
-                apply_verdict(tx, result.pr, verdict, now=self.now())
+                apply_verdict(tx, result.pr, verdict, now=self.now(), config=self.settings)
             result.errors.append("vetoed" if verdict.verdict == "veto" else "escalated")
             result.state = prstate.derive(conn, self.settings, result.pr, self.now()).state
             self._log_state(
                 result, "hook_" + ("vetoed" if verdict.verdict == "veto" else "escalated")
             )
             return False
-        machine = rounds.Rounds(lease, log=self.ctx.log)
+        machine = rounds.Rounds(lease, log=self.ctx.log, config=self.settings)
         try:
             row = machine.create(
                 result.pr,
@@ -749,6 +749,8 @@ def handle(ctx: Context, args: argparse.Namespace) -> Outcome:
     if lease is None:
         return _finish(ctx, _Report(already_running=True), started)
     try:
+        # the start-of-command step of review bodies (D-33): independent of any PR read
+        reviewsrc.begin_command(lease, settings, store.clock.now().timestamp())
         current = _Pass(ctx, settings, store, lease)
         try:
             report = current.run() if pr is None else current.run_one(pr)

@@ -167,8 +167,7 @@ def _judge(
 ) -> tuple[str, Any]:  # fmt: skip
     """The interface's skip rule, in its order: ``("skip", reason)``, ``("wait", None)`` (the read
     was incomplete) or ``("post", comment)``."""
-    # TODO(#107): review rows store thread_id as ''; normalize to None here.
-    if reply.thread_id is not None and resolved.get(reply.thread_id, False):
+    if reply.thread_id and resolved.get(reply.thread_id, False):  # '' or None: no thread
         return "skip", "thread_resolved"
     found = next((c for c in read.comments if c.id == reply.comment_id), None)
     if found is None:
@@ -343,7 +342,8 @@ def _loop(rc: RepliesCtx, record: Record, bodies: tuple[str, ...], read: Comment
     waited: set[str] = set()
     resolved: dict[str, bool] = {}
     for c in read.comments:
-        # TODO(#107): review rows store thread_id as ''; normalize to None here.
+        if not c.thread_id:  # '' or None: no thread to be resolved
+            continue
         resolved[c.thread_id] = resolved.get(c.thread_id, False) or c.thread_resolved
     delivered = _delivered(rc.lease.store.conn, record.pr)
     for index, reply in enumerate(record.replies):
