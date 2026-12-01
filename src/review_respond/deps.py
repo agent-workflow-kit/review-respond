@@ -86,6 +86,7 @@ def review_bodies_on(config: Config | None) -> bool:
         entry.review_bodies.enabled is True for entry in config.repos.values()
     )
 
+
 # Required whatever the config says; claude-session depends on `sandbox`, jobsctl is optional.
 ALWAYS_REQUIRED: Final = frozenset({"forgectl", "agent-spawn", "pr-comment", "wtctl", "git"})
 

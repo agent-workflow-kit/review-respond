@@ -125,7 +125,8 @@ def test_the_snippet_names_no_real_host() -> None:
 
 
 def _table_minimums() -> dict[str, str]:
-    section = _section(INTERFACE, "Dependencies")
+    # the four-column table only: the "Conditional minimums" table after it has its own test
+    section = _section(INTERFACE, "Dependencies").split("### Conditional minimums", 1)[0]
     rows = re.findall(r"^\| ([a-z-]+) \|.*\| ([0-9.]+)[^|]*\|$", section, re.M)
     return dict(rows)
 
