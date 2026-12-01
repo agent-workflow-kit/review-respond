@@ -31,11 +31,12 @@ def only_call(fakes: Fakes, tool: str) -> list[str]:
 
 
 def test_forgectl_wrappers(gateway: Gateway, fakes: Fakes) -> None:
-    for command in ("prs", "show", "comments", "access", "whoami", "compare"):
+    for command in ("prs", "show", "comments", "reviews", "access", "whoami", "compare"):
         accept(fakes, "forgectl", command)
     gateway.forgectl.prs(author="me", state="open", limit=50)
     gateway.forgectl.show(PR)
     gateway.forgectl.comments(PR)
+    gateway.forgectl.reviews(PR)
     gateway.forgectl.access(REPO, "reviewer-one")
     gateway.forgectl.whoami(host="git.example.test")
     gateway.forgectl.compare(PR, SHA, "b" * 40)
@@ -44,6 +45,7 @@ def test_forgectl_wrappers(gateway: Gateway, fakes: Fakes) -> None:
         ["prs", "--author", "me", "--state", "open", "--limit", "50", "--json"],
         ["show", PR, "--json"],
         ["comments", PR, "--json"],
+        ["reviews", PR, "--json"],
         ["access", REPO, "reviewer-one", "--json"],
         ["whoami", "--host", "git.example.test", "--json"],
         ["compare", "--no-diff", PR, "--from", SHA, "--to", "b" * 40, "--json"],
@@ -253,6 +255,8 @@ def test_claude_session_kinds(gateway: Gateway, fakes: Fakes) -> None:
     "call",
     [
         lambda g: g.forgectl.show("-x"),
+        lambda g: g.forgectl.reviews("-x"),
+        lambda g: g.forgectl.reviews("a\x00b"),
         lambda g: g.forgectl.access("r", "--yes"),
         lambda g: g.agent_spawn.stop("--force", actor="a"),
         lambda g: g.wtctl.remove("--force"),
