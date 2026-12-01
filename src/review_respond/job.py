@@ -50,12 +50,12 @@ from pathlib import Path
 from types import FrameType
 from typing import Any, Final
 
-from . import deps, labels, lineage, pending
+from . import deps, labels, lineage, pending, reviewsrc
 from .artifact import Artifact, FrozenRef, check_path_state, validate_artifact
 from .audit import LogWriter
 from .cleanup import Cleanup
 from .config import Config, default_config_path
-from .detect import Detection, PrFacts
+from .detect import Detection, PrFacts, ReadReview
 from .diffstore import DiffStage, StoredDiff
 from .durations import parse_duration
 from .errors import CliError
@@ -569,33 +569,57 @@ class Job:
                 return 0
             raise
         by_id = {c.id: c for c in read.comments}
+        # Review bodies (1.x): selected only while the source is on for the repo and the PR's
+        # review records are current, the same rule as the due rule and `respond`
+        # (`reviewsrc.visible`); their text is the review read of this job, never a stored copy.
+        reviews_on = reviewsrc.source_on(self.cfg, self.repo)
+        review_by_id: dict[str, ReadReview] = {}
+        if read.reviews is not None and reviewsrc.reviews_current(
+            pr_lease.store.conn, self.pr, on=reviews_on
+        ):
+            review_by_id = {r.id: r for r in read.reviews.reviews}
         picked: list[PromptComment] = []
         for rec in HandledSet(pr_lease).records(self.pr):
+            if not rec.eligible:
+                continue
+            if not (rec.state == "unhandled" or (rec.state == "seen" and row.include_existing)):
+                continue
             if rec.kind == "review":
-                # TODO(#108): select review bodies (read.reviews, gated like due.py) into the
-                # prompt. Until #108 a review-only PR is due, `check` starts a round per pass and
-                # this job cancels it nothing_to_respond (not counted); #109 must not lift the
-                # enabled:true refusal before #108.
-                continue
-            c = by_id.get(rec.id)
-            if c is None or not rec.eligible:
-                continue
-            if rec.state == "unhandled" or (rec.state == "seen" and row.include_existing):
+                r = review_by_id.get(rec.id)
+                if r is None:
+                    continue
                 picked.append(
                     PromptComment(
                         id=rec.id,
-                        body=c.body,
+                        body=r.body,
                         settle_ts=rec.body_seen_at,
-                        author_login=c.author_login,
+                        author_login=r.author_login,
                         edited=rec.edited,
-                        thread_id=c.thread_id,
-                        reply_to=c.reply_to,
-                        outdated=c.thread_outdated,
-                        path=c.path,
-                        line=c.line,
-                        side=c.side,
+                        kind="review",
+                        review_state=r.state,
+                        commit_sha=r.commit_sha,
                     )
                 )
+                continue
+            c = by_id.get(rec.id)
+            if c is None:
+                continue
+            picked.append(
+                PromptComment(
+                    id=rec.id,
+                    body=c.body,
+                    settle_ts=rec.body_seen_at,
+                    author_login=c.author_login,
+                    edited=rec.edited,
+                    thread_id=c.thread_id,
+                    reply_to=c.reply_to,
+                    outdated=c.thread_outdated,
+                    path=c.path,
+                    line=c.line,
+                    side=c.side,
+                    review_id=rec.review_id if reviews_on else None,
+                )
+            )
         if not picked:
             self.rounds.cancel_nothing(self.rid)
             return 0

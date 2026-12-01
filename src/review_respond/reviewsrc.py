@@ -56,6 +56,15 @@ def visible(
     )
 
 
+def reviews_current(conn: sqlite3.Connection, pr: str, *, on: bool) -> bool:
+    """True when review bodies of ``pr`` may be selected: the source is on (``on``) and the PR's
+    reviews were read completely last. The Python twin of ``visible`` for the job's selection."""
+    if not on or not migrated(conn):
+        return False
+    row = conn.execute("SELECT review_records_current FROM prs WHERE pr = ?", (pr,)).fetchone()
+    return row is not None and bool(row[0])
+
+
 @dataclass(frozen=True)
 class Switched:
     cleared: tuple[str, ...]  # repos whose watermark was cleared (the source is off)

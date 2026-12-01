@@ -177,11 +177,7 @@ def comment_ids(
 ) -> list[str]:
     """The eligible comments a round would answer: the unhandled ones, and with
     ``--include-existing`` the ``seen`` ones too. Review bodies count while the source is on for
-    the repo and the PR's review records are current (``reviewsrc.visible``).
-
-    TODO(#108): until #108 a review-only PR is due, `check` starts a round per pass and the job
-    cancels it nothing_to_respond (not counted); #109 must not lift the enabled:true refusal
-    before #108."""
+    the repo and the PR's review records are current (``reviewsrc.visible``)."""
     wanted = {"unhandled", "seen"} if include_existing else {"unhandled"}
     visible, flag = reviewsrc.visible(conn, on=reviews_on)
     current = {

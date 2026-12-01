@@ -1217,3 +1217,33 @@ def test_schema_constants_match_the_schema_file() -> None:
     defs = json.loads((OWN_SCHEMAS / "defs.json").read_text())["$defs"]
     assert defs["path"]["maxLength"] == art.MAX_PATH_BYTES
     assert defs["comment_id"]["pattern"] == art.COMMENT_ID_PATTERN
+
+
+# ---- review bodies (1.x, #108): a reply to a `gh:r:` id --------------------------------------
+
+REVIEW_IDS = frozenset({"gh:r:PRR_kwDOAbc123", "gh:rc:AAA"})
+
+
+def test_a_reply_to_a_delivered_review_body_is_valid() -> None:
+    doc = good() | {"replies": [{"comment_id": "gh:r:PRR_kwDOAbc123", "body": "Reworked."}]}
+    assert parse(dump(doc), ids=REVIEW_IDS).ok
+
+
+def test_a_reply_to_a_review_body_that_was_not_delivered_is_refused() -> None:
+    doc = good() | {"replies": [{"comment_id": "gh:r:PRR_other", "body": "Reworked."}]}
+    invalid(parse(dump(doc), ids=REVIEW_IDS), "replies")
+
+
+def test_a_review_id_is_not_allowed_when_only_comments_were_delivered() -> None:
+    doc = good() | {"replies": [{"comment_id": "gh:r:PRR_kwDOAbc123", "body": "x"}]}
+    invalid(parse(dump(doc)), "replies")  # the 0.x delivered set (IDS) has no review
+
+
+def test_two_replies_to_one_review_body_are_refused() -> None:
+    reply = {"comment_id": "gh:r:PRR_kwDOAbc123", "body": "Reworked."}
+    invalid(parse(dump(good() | {"replies": [reply, reply]}), ids=REVIEW_IDS), "replies")
+
+
+def test_a_review_reply_body_follows_the_same_body_rules() -> None:
+    doc = good() | {"replies": [{"comment_id": "gh:r:PRR_kwDOAbc123", "body": "see ‮ x"}]}
+    invalid(parse(dump(doc), ids=REVIEW_IDS), "replies")
