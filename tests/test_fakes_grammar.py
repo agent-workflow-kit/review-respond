@@ -50,7 +50,13 @@ REFUSED: list[tuple[str, list[str], str]] = [
     ("forgectl", ["compare", PR, "--from", SHA, "--json"], "required: --to"),
     ("forgectl", ["compare", PR, "--from", "abc", "--to", SHA, "--json"], "invalid value"),
     ("forgectl", ["access", REPO, "--json"], "required: user"),
-    ("forgectl", ["reviews", PR, "--json"], "invalid command"),
+    ("forgectl", ["reviews", "--json"], "required: pr"),
+    ("forgectl", ["reviews", REPO, "--json"], "invalid value"),
+    ("forgectl", ["reviews", f"{REPO}#07", "--json"], "invalid value"),
+    ("forgectl", ["reviews", PR, "--no-bodies", "--json"], "unrecognized argument"),
+    ("forgectl", ["reviews", PR, "--limit", "5", "--json"], "unrecognized argument"),
+    ("forgectl", ["reviews", PR, PR, "--json"], "unrecognized argument"),
+    ("forgectl", ["snapshot", PR, "--json"], "invalid command"),
     ("forgectl", ["show", PR, "--yes", "--json"], "unrecognized argument"),
     ("forgectl", ["show", PR, "--json", "--json"], "more than once"),
     ("forgectl", ["show", PR], "always calls this program with --json"),
@@ -285,6 +291,8 @@ ACCEPTED: list[tuple[str, list[str], str]] = [
     ("forgectl", ["prs", "--author", "ME", "--json"], "an upper-case login"),
     ("forgectl", ["--json", "show", PR], "global flags before the command"),
     ("forgectl", ["show", "https://git.example.test/org/repo/pull/7", "--json"], "a PR URL"),
+    ("forgectl", ["reviews", PR, "--json"], "reviews, the 1.x review-bodies read"),
+    ("forgectl", ["--json", "reviews", "https://git.example.test/org/repo/pull/7"], "a PR URL"),
     ("agent-spawn", ["--json", "show", AG], "a global flag before the command"),
     (
         "agent-spawn",
@@ -437,7 +445,7 @@ def test_scripted_json_is_validated_against_the_pinned_schema(fakes: Fakes) -> N
 
 
 def test_version_is_answered_without_a_script(gateway: Gateway, fakes: Fakes) -> None:
-    assert parse_version(gateway.forgectl.version().stdout) == (0, 55, 2)
+    assert parse_version(gateway.forgectl.version().stdout) == (0, 57, 0)
     assert parse_version(gateway.agent_spawn.version().stdout) == (0, 34, 0)
     assert parse_version(gateway.pr_comment.version().stdout) == (0, 33, 0)
     assert parse_version(gateway.wtctl.version().stdout) == (0, 31, 0)

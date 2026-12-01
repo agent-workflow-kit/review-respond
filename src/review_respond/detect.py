@@ -596,6 +596,93 @@ def _parse_comments(result: Result, pr: str) -> CommentRead:
     return CommentRead(pr, head_sha, complete, tuple(out))
 
 
+# ---- forgectl reviews (1.x, review bodies) ----------------------------------------------------
+
+MAX_REVIEWS_PER_READ: Final = 20_000
+_REVIEW_ID_RE: Final = re.compile(r"gh:r:[A-Za-z0-9_=-]{1,100}")
+_REVIEW_STATES: Final = ("approved", "changes_requested", "commented", "dismissed")
+# forgectl 0.57.0, schemas/cli/reviews.json: every member is required and the object is closed. The
+# members after `reviews` are ignored by review-respond (design D-34) but must still be there.
+_REVIEWS_KEYS: Final = (
+    "pr", "head_sha", "reviews", "latest_by_reviewer", "review_decision", "approvals",
+    "approvals_at_head", "complete",
+)  # fmt: skip
+# defs.json#/$defs/latest_by_reviewer items: one per account, closed, every member required
+_LATEST_KEYS: Final = ("login", "id", "state", "commit_sha", "at", "can_push")
+_LATEST_STATES: Final = ("approved", "changes_requested", "dismissed")
+_REVIEW_KEYS: Final = (
+    "id", "author", "state", "commit_sha", "submitted_at", "body", "minimized",
+)  # fmt: skip
+
+
+@dataclass(frozen=True)
+class ReadReview:
+    id: str  # gh:r:<node>
+    author_id: str | None
+    author_login: str | None
+    author_is_bot: bool | None
+    state: str
+    commit_sha: str | None
+    submitted_at: str
+    body: str
+    minimized: bool
+
+
+@dataclass(frozen=True)
+class ReviewRead:
+    pr: str
+    head_sha: str
+    complete: bool  # False: the list may be cut off; nothing may be marked deleted
+    reviews: tuple[ReadReview, ...]
+
+
+def _parse_reviews(result: Result, pr: str) -> ReviewRead:
+    """A `forgectl reviews` answer checked against its pinned schema: exactly its members at
+    every level (a missing or extra one is `bad_output`), the PR that was asked, `gh:r:` ids
+    that are not repeated, a boolean `minimized` on every review. The `latest_by_reviewer` items
+    are checked member by member too; their content is not used (design D-34)."""
+    doc = _exact(result.json, _REVIEWS_KEYS, "reviews")
+    if _match(doc.get("pr"), _PR_RE, "pr") != pr:
+        raise _Bad("the answer is for another PR")
+    head_sha = _match(doc.get("head_sha"), _SHA_RE, "head_sha")
+    complete = _bool(doc.get("complete"), "complete")
+    for latest in _array(doc.get("latest_by_reviewer"), "latest_by_reviewer", MAX_REVIEWS_PER_READ):
+        item = _exact(latest, _LATEST_KEYS, "latest_by_reviewer item")
+        _login(item.get("login"), "latest.login")
+        _opt_match(item.get("id"), _ACCOUNT_RE, "latest.id")
+        _enum(item.get("state"), _LATEST_STATES, "latest.state")
+        _opt_match(item.get("commit_sha"), _SHA_RE, "latest.commit_sha")
+        if item.get("at") is not None:
+            _ts(item.get("at"), "latest.at")
+        _opt_bool(item.get("can_push"), "latest.can_push")
+    _enum(doc.get("review_decision"), _REVIEW_DECISIONS, "review_decision")
+    _int(doc.get("approvals"), "approvals", minimum=0)
+    _int(doc.get("approvals_at_head"), "approvals_at_head", minimum=0, nullable=True)
+    out: list[ReadReview] = []
+    seen: set[str] = set()
+    for raw in _array(doc.get("reviews"), "reviews", MAX_REVIEWS_PER_READ):
+        review = _exact(raw, _REVIEW_KEYS, "review")
+        review_id = _match(review.get("id"), _REVIEW_ID_RE, "review id")
+        if review_id in seen:
+            raise _Bad("duplicate review id")
+        seen.add(review_id)
+        author_id, author_login, author_is_bot = _author(review.get("author"), "author")
+        out.append(
+            ReadReview(
+                id=review_id,
+                author_id=author_id,
+                author_login=author_login,
+                author_is_bot=author_is_bot,
+                state=_enum(review.get("state"), _REVIEW_STATES, "state"),
+                commit_sha=_opt_match(review.get("commit_sha"), _SHA_RE, "commit_sha"),
+                submitted_at=_ts(review.get("submitted_at"), "submitted_at"),
+                body=_text(review.get("body"), "body", MAX_COMMENT_BYTES_CHARS),
+                minimized=_bool(review.get("minimized"), "minimized"),
+            )
+        )
+    return ReviewRead(pr, head_sha, complete, tuple(out))
+
+
 _ACCESS_KEYS: Final = ("repo", "user", "write_access", "level", "source", "reason")
 _LEVELS: Final = ("admin", "maintain", "write", "triage", "read", "none", None)
 _ACCESS_SOURCES: Final = ("collaborator_permission", "project_member")
@@ -1316,4 +1403,18 @@ def read_pr_comments(gateway: Gateway, pr: str) -> CommentRead:
         lambda: gateway.forgectl.comments(pr),
         lambda result: _parse_comments(result, pr),
         "comments",
+    )
+
+
+# TODO(#107): called from read_comments as the second read (D-34).
+# TODO(#109): called by confirm for the confirm-time read (D-39).
+def read_pr_reviews(gateway: Gateway, pr: str) -> ReviewRead:
+    """``forgectl reviews`` of one PR, checked against its pinned schema (``lower_failed`` on any
+    failure, ``bad_output`` for an answer with a missing or extra member). Reads only: a second
+    call, independent of ``read_pr_comments`` (design D-34); no verdicts, nothing stored."""
+    return _read(
+        gateway,
+        lambda: gateway.forgectl.reviews(pr),
+        lambda result: _parse_reviews(result, pr),
+        "reviews",
     )

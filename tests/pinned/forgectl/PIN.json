@@ -1,6 +1,6 @@
 {
   "tool": "forgectl",
-  "version": "0.55.2",
-  "tag": "v0.55.2",
-  "commit": "2d065ed5638470c5225bd160a92e9b1d4b07246d"
+  "version": "0.57.0",
+  "tag": "v0.57.0",
+  "commit": "d359dfb4d3f2abe24aa8b06a5bb6c8a141b104a4"
 }

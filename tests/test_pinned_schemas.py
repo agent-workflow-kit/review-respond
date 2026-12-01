@@ -16,7 +16,7 @@ INTERFACE = (ROOT / "docs" / "interface.md").read_text()
 
 # The commands review-respond may call, from the interface Dependencies table.
 USED_COMMANDS: dict[str, set[str]] = {
-    "forgectl": {"prs", "show", "comments", "access", "whoami", "compare"},
+    "forgectl": {"prs", "show", "comments", "reviews", "access", "whoami", "compare"},
     "agent-spawn": {"list", "show", "resume", "launch", "wait", "stop", "teardown"},
     "pr-comment": {"reply", "resolve"},
     "wtctl": {"create", "extract", "locate", "remove", "list", "label add", "show"},
@@ -35,6 +35,30 @@ def minimums() -> dict[str, str]:
     return out
 
 
+def conditional_minimums() -> dict[str, str]:
+    """The Conditional minimums table: tool -> the version needed only when its feature is on."""
+    table = INTERFACE.split("### Conditional minimums", 1)[1].split("\n## ", 1)[0]
+    out = {}
+    for line in table.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) == 3 and re.fullmatch(r"\d+\.\d+\.\d+", cells[2]):
+            out[cells[0]] = cells[2]
+    return out
+
+
+def pinned_version(tool: str) -> str:
+    """What a pin must name: the highest minimum the tool may be held to (the conditional one
+    where there is one: the fakes and goldens know the newest contract)."""
+    return conditional_minimums().get(tool, minimums()[tool])
+
+
+def test_the_conditional_minimum_is_the_forgectl_that_reports_minimized() -> None:
+    assert conditional_minimums() == {"forgectl": "0.57.0"}
+    assert tuple(map(int, conditional_minimums()["forgectl"].split("."))) >= tuple(
+        map(int, minimums()["forgectl"].split("."))
+    )
+
+
 def test_the_dependencies_table_lists_every_pinned_tool() -> None:
     assert set(minimums()) == set(schemas.TOOLS)
 
@@ -43,7 +67,7 @@ def test_the_dependencies_table_lists_every_pinned_tool() -> None:
 def test_pin_names_the_minimum_version_of_the_sibling(tool: str) -> None:
     pin = schemas.pin(tool)
     assert pin["tool"] == tool
-    assert pin["version"] == minimums()[tool]
+    assert pin["version"] == pinned_version(tool)
     assert pin["tag"] == f"v{pin['version']}"
     assert re.fullmatch(r"[0-9a-f]{40}", pin["commit"])
 
@@ -121,3 +145,51 @@ def test_the_validator_rejects_a_wrong_document() -> None:
     del bad["head"]
     with pytest.raises(ValidationError):
         schemas.validate("forgectl/cli/show.json", bad)
+
+
+def _review_member_error(doc_path: str, mutate: Any) -> None:
+    from jsonschema import ValidationError
+
+    doc = builders.forgectl_reviews([builders.review("gh:r:PRR_a", "text")])
+    mutate(doc)
+    with pytest.raises(ValidationError):
+        schemas.validate(doc_path, doc)
+
+
+def test_the_pinned_reviews_schema_accepts_a_review_with_minimized() -> None:
+    doc = builders.forgectl_reviews(
+        [builders.review("gh:r:PRR_a", "text"), builders.review("gh:r:PRR_b", "", minimized=True)]
+    )
+    schemas.validate("forgectl/cli/reviews.json", doc)
+
+
+def test_the_pinned_reviews_schema_requires_minimized_on_every_review() -> None:
+    _review_member_error("forgectl/cli/reviews.json", lambda d: d["reviews"][0].pop("minimized"))
+
+
+def test_the_pinned_reviews_schema_refuses_an_extra_review_member() -> None:
+    _review_member_error(
+        "forgectl/cli/reviews.json", lambda d: d["reviews"][0].update(updated_at=builders.TS)
+    )
+
+
+def test_the_pinned_reviews_schema_refuses_an_extra_or_missing_top_level_member() -> None:
+    _review_member_error("forgectl/cli/reviews.json", lambda d: d.update(extra=1))
+    _review_member_error("forgectl/cli/reviews.json", lambda d: d.pop("complete"))
+
+
+def test_the_pinned_reviews_schema_needs_a_boolean_minimized() -> None:
+    _review_member_error(
+        "forgectl/cli/reviews.json", lambda d: d["reviews"][0].update(minimized="false")
+    )
+
+
+@pytest.mark.parametrize("schema", ["snapshot", "snapshots"])
+def test_every_review_in_the_pinned_snapshot_schemas_requires_minimized(schema: str) -> None:
+    text = (schemas.PINNED / "forgectl" / "schemas" / "cli" / f"{schema}.json").read_text()
+    defs = json.loads((schemas.PINNED / "forgectl" / "schemas" / "defs.json").read_text())
+    assert "minimized" in defs["$defs"]["review"]["required"]
+    assert "minimized" in defs["$defs"]["review"]["properties"]
+    if schema == "snapshot":  # the slim review of `--no-bodies` keeps `minimized` too
+        slim = json.loads(text)["$defs"]["review_no_body"]
+        assert "minimized" in slim["required"] and "minimized" in slim["properties"]

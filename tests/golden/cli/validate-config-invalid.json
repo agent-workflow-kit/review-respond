@@ -35,7 +35,7 @@
   ],
   "dependencies": [
     {
-      "found": "0.55.2",
+      "found": "0.57.0",
       "minimum": "0.55.2",
       "ok": true,
       "required": true,

@@ -484,6 +484,10 @@
           "type": "string",
           "x-untrusted": true,
           "description": "Untrusted: the review's body."
+        },
+        "minimized": {
+          "type": "boolean",
+          "description": "GitHub isMinimized: the review was hidden (minimized) on the host. Always false on GitLab, which has no review objects."
         }
       },
       "additionalProperties": false,
@@ -493,7 +497,8 @@
         "state",
         "commit_sha",
         "submitted_at",
-        "body"
+        "body",
+        "minimized"
       ],
       "description": "A host's review object. GitHub only: GitLab has none, so reviews is always empty there."
     },

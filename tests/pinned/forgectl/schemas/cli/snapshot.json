@@ -263,6 +263,9 @@
         },
         "submitted_at": {
           "$ref": "../defs.json#/$defs/review/properties/submitted_at"
+        },
+        "minimized": {
+          "$ref": "../defs.json#/$defs/review/properties/minimized"
         }
       },
       "additionalProperties": false,
@@ -271,7 +274,8 @@
         "author",
         "state",
         "commit_sha",
-        "submitted_at"
+        "submitted_at",
+        "minimized"
       ],
       "description": "A review of a snapshot read with --no-bodies: the review object without body."
     },

@@ -120,6 +120,49 @@ def forgectl_comments(
     return {"pr": pr, "head_sha": head_sha, "threads": threads, "complete": complete}
 
 
+def review(
+    review_id: str,
+    body: str,
+    *,
+    author: dict[str, Any] | None = None,
+    state: str = "commented",
+    commit_sha: str | None = HEAD_A,
+    submitted_at: str = TS,
+    minimized: bool = False,
+) -> dict[str, Any]:
+    """A forgectl review object (forgectl 0.57.0: ``minimized`` is required)."""
+    return {
+        "id": review_id,
+        "author": author or REVIEWER,
+        "state": state,
+        "commit_sha": commit_sha,
+        "submitted_at": submitted_at,
+        "body": body,
+        "minimized": minimized,
+    }
+
+
+def forgectl_reviews(
+    reviews: list[dict[str, Any]],
+    *,
+    pr: str = PR,
+    head_sha: str = HEAD_A,
+    complete: bool = True,
+) -> dict[str, Any]:
+    """A ``forgectl reviews`` answer. The members review-respond ignores (``latest_by_reviewer``,
+    ``review_decision`` and the approval counts) are present, as forgectl always prints them."""
+    return {
+        "pr": pr,
+        "head_sha": head_sha,
+        "reviews": reviews,
+        "latest_by_reviewer": [],
+        "review_decision": "none",
+        "approvals": 0,
+        "approvals_at_head": None,
+        "complete": complete,
+    }
+
+
 def forgectl_whoami(*, login: str = "me-user") -> dict[str, Any]:
     return {
         "hosts": [

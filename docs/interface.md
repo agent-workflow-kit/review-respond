@@ -24,7 +24,13 @@ review-respond works standalone: forgectl, agent-spawn, pr-comment, wtctl and gi
 | git | A | hardened commit, diff and push (see Hardened git) | 2.34 (the `live` suite runs on the floor before 1.0) |
 | jobsctl | A, optional | the `respond` queue (`add`, `show`, `cancel`, `resolve`) | 0.32.1 |
 
-The forgectl minimum rises to the release that reports `minimized` on reviews, but only when review bodies are on for some repo.
+### Conditional minimums
+
+The forgectl minimum rises to the release that reports `minimized` on reviews, but only when review bodies are on for some repo (the global `review_bodies.enabled` is true, which covers every repo without an entry of its own, or any `repos.<id>.review_bodies.enabled` is true). The pinned forgectl schemas, fakes and goldens are taken from that release.
+
+| Tool | Needed when | Minimum |
+|---|---|---|
+| forgectl | review bodies are on for some repo (`reviews` with `minimized`) | 0.57.0 |
 
 review-respond does not use pr-watch. Any other program (the harness, cron) may run `review-respond check` as an early trigger; `check` is idempotent.
 
@@ -930,7 +936,7 @@ at the start of every check pass and respond, for each repo (independent of any 
 
 `review_records_current` (an additive column of `prs`) is cleared at the start of each `read_comments` and set by any `complete: true` reviews read whose processing finished (including a PR with no reviews or unchanged ones). A review record is eligible-unhandled for due, `respond`, job selection and the prompt only while it is set, so after a failed or incomplete reviews read the PR's review records are excluded until the next complete read; the comment path is unaffected.
 
-The reviews read costs 1 more in the budget estimate (`2 + stored records / 100`). Its `complete: false` marks nothing deleted and is not a failure. `records_current` and `last_comments_read_at` follow the comment read alone. `latest_by_reviewer`, `review_decision` and the approval counts of the answer are not used.
+The reviews read costs 1 more in the budget estimate (`2 + stored records / 100`). Its `complete: false` marks nothing deleted and is not a failure. `records_current` and `last_comments_read_at` follow the comment read alone. `latest_by_reviewer`, `review_decision` and the approval counts of the answer are not used (they are still checked against the pinned schema, item by item).
 
 ### Review bodies: eligibility
 
