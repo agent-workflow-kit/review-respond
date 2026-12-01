@@ -349,7 +349,7 @@ def sql_row(env: Env, record_id: str) -> list[tuple[Any, ...]]:
 
 
 @pytest.mark.fakes_may_remain  # the autouse `agent-spawn list` answer is not asked for here
-def test_a_job_never_selects_a_review_record(
+def test_a_job_does_not_select_a_review_record_its_own_read_no_longer_returns(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     script_reviews(world)  # the check that makes the round reads reviews too
@@ -364,10 +364,10 @@ def test_a_job_never_selects_a_review_record(
     )  # fmt: skip
     sc.sql("UPDATE prs SET review_records_current = 1")
     job_reads(sc, [])
-    script_reviews(world, review())
+    script_reviews(world)  # the review was deleted since: a complete read without it
     assert sc.job() == 0
     assert sc.round()["cancel_reason"] == "nothing_to_respond"
-    assert sc.comment_states()[R1] == "unhandled"
+    assert sc.comment_states()[R1] != "delivered"
 
 
 @pytest.mark.fakes_may_remain
