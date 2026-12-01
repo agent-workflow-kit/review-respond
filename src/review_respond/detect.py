@@ -535,6 +535,7 @@ class CommentRead:
     reviews: ReviewRead | None = None
     review_verdicts: Mapping[str, Verdict] = field(default_factory=dict[str, Verdict])
     review_since: float | None = None  # the repo's `review_bodies_since` when the read was judged
+    reviews_on: bool = False  # the source was on for the repo when this read was made
 
 
 _THREAD_KEYS: Final = (
@@ -1099,19 +1100,30 @@ class Detection:
         return [pr for (pr,) in rows if pr not in listed]
 
     def _work(self, host: str, listed: set[str]) -> list[tuple[str, int, bool]]:
-        """The listed non-fork open PRs (with the stored comment count and whether the reviews
-        read is made for them), never attempted first, then least recently attempted."""
-        rows = self.lease.store.conn.execute(
+        """The listed non-fork open PRs (with the stored record count and whether the reviews
+        read is made for them), never attempted first, then least recently attempted. The record
+        count is the stored comment count plus, while the source is on, the PR's stored review
+        records (the estimate is ``2 + stored records / 100``)."""
+        conn = self.lease.store.conn
+        rows = conn.execute(
             "SELECT pr, comment_count, repo FROM prs WHERE host = ? AND host_state = 'open'"
             " AND is_fork = 0"
             " ORDER BY last_comments_attempt_at IS NOT NULL, last_comments_attempt_at, pr",
             (host,),
-        )
-        return [
-            (pr, count, reviewsrc.source_on(self.settings, repo))
-            for pr, count, repo in rows
-            if pr in listed
-        ]
+        ).fetchall()
+        work: list[tuple[str, int, bool]] = []
+        for pr, count, repo in rows:
+            if pr not in listed:
+                continue
+            on = reviewsrc.source_on(self.settings, repo)
+            if on:
+                count += conn.execute(
+                    "SELECT count(*) FROM comments WHERE pr = ? AND kind = 'review'"
+                    " AND state != 'deleted'",
+                    (pr,),
+                ).fetchone()[0]
+            work.append((pr, count, on))
+        return work
 
     def _learn_closed(self, pr: str) -> bool:
         """`forgectl show` for a stored open PR that was not listed. Only the host's `closed` or
@@ -1275,6 +1287,7 @@ class Detection:
             reviews=reviews,
             review_verdicts=review_verdicts,
             review_since=reviewsrc.watermark(self.lease.store.conn, row.repo) if reviews else None,
+            reviews_on=reviews_on,
         )
         # last_comments_read_at was stored above, before on_read records the comments, so it is
         # not proof the records are current: records_current is 0 until HandledSet.record_read
@@ -1300,7 +1313,12 @@ class Detection:
     def _read_reviews(self, pr: StoredPr) -> ReviewRead | None:
         """The second read (D-34): independent of the comment read. A failure of any kind (forgectl
         failed, bad output, could not run) logs `reviews_read_failed` and returns None: the review
-        records stay as they are and the comment read stands."""
+        records stay as they are and the comment read stands.
+
+        TODO(#109): the PR's backend (github or gitlab, from the listing) is not stored, so a
+        GitLab PR makes a reviews read that is always empty (+1 budget, a warning per pass when it
+        fails); store it and skip the read and its cost for a non-GitHub host before the
+        enabled:true refusal is lifted."""
         try:
             return read_pr_reviews(self.gateway, pr.pr)
         except CliError as error:

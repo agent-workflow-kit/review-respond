@@ -37,13 +37,18 @@ def migrated(conn: sqlite3.Connection) -> bool:
     return all(c in have for c in _REVIEW_COLUMNS)
 
 
-def visible(conn: sqlite3.Connection, *, on: bool, table: str = "comments") -> tuple[str, int]:
+def visible(
+    conn: sqlite3.Connection, *, on: bool, table: str = "comments", current: bool = True
+) -> tuple[str, int]:
     """``(sql, parameter)``: a predicate over ``table`` rows that keeps every comment and keeps a
     review body only while the source is on (``on``, the caller's config answer for the PR's repo)
     and the PR's reviews were read completely last (``prs.review_records_current``). The predicate
-    holds one ``?``; its parameter is the second member."""
+    holds one ``?``; its parameter is the second member. ``current=False`` drops the flag
+    condition: the source switch alone (the set a stored block's hash covers, D-34)."""
     if not migrated(conn):
         return "1 = ?", 1  # a pre-13 database holds no review row; the predicate keeps every row
+    if not current:
+        return f"({table}.kind = 'comment' OR ? = 1)", 1 if on else 0
     return (
         f"({table}.kind = 'comment' OR (? = 1 AND EXISTS (SELECT 1 FROM prs p"
         f" WHERE p.pr = {table}.pr AND p.review_records_current = 1)))",

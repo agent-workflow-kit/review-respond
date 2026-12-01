@@ -177,7 +177,11 @@ def comment_ids(
 ) -> list[str]:
     """The eligible comments a round would answer: the unhandled ones, and with
     ``--include-existing`` the ``seen`` ones too. Review bodies count while the source is on for
-    the repo and the PR's review records are current (``reviewsrc.visible``)."""
+    the repo and the PR's review records are current (``reviewsrc.visible``).
+
+    TODO(#108): until #108 a review-only PR is due, `check` starts a round per pass and the job
+    cancels it nothing_to_respond (not counted); #109 must not lift the enabled:true refusal
+    before #108."""
     wanted = {"unhandled", "seen"} if include_existing else {"unhandled"}
     visible, flag = reviewsrc.visible(conn, on=reviews_on)
     current = {
@@ -343,7 +347,7 @@ def _start(
         ctx.log.warning("escalation_overridden", pr=req.pr)
     clearing = _block_clearing(conn, req, stored, settings)
     note_sha256 = state.put_file(stored.digest, req.note) if req.note is not None else None
-    machine = Rounds(lease, log=ctx.log)
+    machine = Rounds(lease, log=ctx.log, config=settings)
     # one transaction: the block clear, the read-failure reset (a human respond resets the count
     # even when the comment read was partial) and the round INSERT
     row = machine.create(

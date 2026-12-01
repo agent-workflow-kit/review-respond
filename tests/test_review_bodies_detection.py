@@ -144,7 +144,8 @@ class Rig:
     def warnings(self) -> list[dict[str, Any]]:
         for f in self.files:
             f.close()
-        text = (self.store.state_path / "log.jsonl").read_text()
+        path = self.store.state_path / "log.jsonl"
+        text = path.read_text() if path.exists() else ""
         return [
             r for r in (json.loads(line) for line in text.splitlines()) if r["event"] == "warning"
         ]
@@ -732,3 +733,307 @@ def test_the_comment_read_dataclass_keeps_working_without_reviews() -> None:
     read = CommentRead("p", "h", True, ())
     assert read.reviews is None and dict(read.review_verdicts) == {} and read.review_since is None
     assert ReadComment.__dataclass_fields__["review_id"].default is None
+
+
+# ---- round 1 review findings (R2 to R13) -------------------------------------------------------
+
+NOW_ISO = "2026-01-01T12:00:00Z"  # the fake clock's start: the first watermark
+LATER_ISO = "2026-01-01T12:30:00Z"
+
+
+def attention_events(rig: Rig) -> int:
+    return int(
+        rig.store.conn.execute(
+            "SELECT count(*) FROM outbox WHERE reason = 'ineligible_comment'"
+        ).fetchone()[0]
+    )
+
+
+def test_ineligible_attention_counts_a_review_row_only_while_the_source_is_on(rig: Rig) -> None:
+    """R2: a stored no_access review never fires `ineligible_comment` with the source off."""
+    rig.fakes.script(
+        "forgectl",
+        "access",
+        json=builders.forgectl_access(write_access=False, user="alice", repo=builders.REPO),
+        match={"positionals": {"repo": builders.REPO, "user": "alice"}},
+    )
+    rig.read(rv("gh:r:A1", author=ALICE))  # stored with the attention switch off
+    assert verdict(rig, "gh:r:A1") == (False, "no_access") and attention_events(rig) == 0
+    rig.hs = HandledSet(rig.lease, attention_ineligible=True)
+    rig.read(config=config(on=False))  # a pass with the source off: the review row is no signal
+    assert attention_events(rig) == 0
+    rig.read(rv("gh:r:A1", author=ALICE))  # the source on
+    assert attention_events(rig) == 1
+
+
+def test_a_comment_still_fires_the_ineligible_attention_with_the_source_off(rig: Rig) -> None:
+    rig.fakes.script(
+        "forgectl",
+        "access",
+        json=builders.forgectl_access(write_access=False, user="alice", repo=builders.REPO),
+        match={"positionals": {"repo": builders.REPO, "user": "alice"}},
+    )
+    rig.hs = HandledSet(rig.lease, attention_ineligible=True)
+    thread = builders.thread("gh:rt:t1", [builders.comment("gh:rc:c1", "x", author=ALICE)])
+    rig.read(threads=[thread], config=config(on=False))
+    assert attention_events(rig) == 1
+
+
+@pytest.mark.parametrize("body", ["", "  \n", "​", "⠀", " ​\n\t "])
+def test_empty_and_zero_width_never_stored_reviews_write_no_body_file(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    """R3: the guard is the one rule (`body_is_empty`), so nothing is written for such a review."""
+    from review_respond.store import StateDir
+
+    put: list[bytes] = []
+    real = StateDir.put_file
+
+    def spy(self: StateDir, owner: str, data: bytes) -> str:
+        put.append(data)
+        return real(self, owner, data)
+
+    monkeypatch.setattr(StateDir, "put_file", spy)
+    rig.read(rv("gh:r:E", body), rv("gh:r:T", "text"))
+    assert put == [b"text"]
+    assert [r.id for r in read_records(rig.store.conn, rig.pr)] == ["gh:r:T"]
+
+
+def test_list_counts_after_a_failed_reviews_read_follow_the_due_exclusion(rig: Rig) -> None:
+    """R4: unhandled/seen need source on and a current flag; ineligible/edited need the source
+    only, and neither counts while the source is off (D-40)."""
+    rig.read(rv("gh:r:U"), rv("gh:r:X", state="approved"), rv("gh:r:E", "v1"))
+    rig.hs.deliver(rig.pr, ["gh:r:E"], round_id="rd-aaaaaaaa")
+    rig.hs.mark_handled(rig.pr, "rd-aaaaaaaa")
+    rig.read(rv("gh:r:U"), rv("gh:r:X", state="approved"), rv("gh:r:E", "v2"))
+    assert prstate.counts(rig.store.conn, rig.pr, reviews_on=True) == {
+        "unhandled": 2, "seen": 0, "ineligible": 1, "edited": 1,
+    }  # fmt: skip
+    rig.read(fail=True)
+    assert rig.flag() == 0
+    assert prstate.counts(rig.store.conn, rig.pr, reviews_on=True) == {
+        "unhandled": 0, "seen": 0, "ineligible": 1, "edited": 1,
+    }  # fmt: skip
+    assert prstate.counts(rig.store.conn, rig.pr, reviews_on=False) == {
+        "unhandled": 0, "seen": 0, "ineligible": 0, "edited": 0,
+    }  # fmt: skip
+    rig.read(rv("gh:r:U"), rv("gh:r:X", state="approved"), rv("gh:r:E", "v2"))
+    assert prstate.counts(rig.store.conn, rig.pr, reviews_on=True)["unhandled"] == 2
+
+
+def veto(rig: Rig, cfg: Config) -> None:
+    with rig.lease.transaction() as conn:
+        from review_respond.hooks import PreResult, apply_verdict
+
+        now = rig.gateway.clock.now().timestamp()
+        assert apply_verdict(conn, rig.pr, PreResult("veto"), now=now, config=cfg)
+
+
+def check_block(rig: Rig, cfg: Config) -> due.Applied:
+    inputs = due.load_inputs(
+        rig.store.conn, cfg, rig.pr, now=rig.gateway.clock.now().timestamp(), facts=due.RoundFacts()
+    )
+    return due.apply(rig.lease, rig.pr, inputs)
+
+
+def stored_block_hash(rig: Rig) -> str | None:
+    block = due.get_block(rig.store.conn, rig.pr)
+    return None if block is None else block.comment_set_sha256
+
+
+def test_a_hook_veto_survives_a_failed_then_a_complete_reviews_read(rig: Rig) -> None:
+    """R5: the block's hash ignores `review_records_current`."""
+    thread = builders.thread("gh:rt:t1", [builders.comment("gh:rc:c1", "inline", created_at=AFTER)])
+    rig.read(rv("gh:r:R1"), threads=[thread])
+    veto(rig, rig.config)
+    both = due.comment_set_sha256(["gh:r:R1", "gh:rc:c1"])
+    assert stored_block_hash(rig) == both
+    rig.read(fail=True, threads=[thread])
+    assert rig.flag() == 0
+    assert check_block(rig, rig.config).cleared is None
+    assert stored_block_hash(rig) == both
+    rig.read(rv("gh:r:R1"), threads=[thread])
+    assert check_block(rig, rig.config).cleared is None
+    assert stored_block_hash(rig) == both
+
+
+def test_a_veto_set_while_the_flag_is_clear_covers_the_review_set(rig: Rig) -> None:
+    thread = builders.thread("gh:rt:t1", [builders.comment("gh:rc:c1", "inline", created_at=AFTER)])
+    rig.read(rv("gh:r:R1"), threads=[thread])
+    rig.read(fail=True, threads=[thread])
+    veto(rig, rig.config)
+    assert stored_block_hash(rig) == due.comment_set_sha256(["gh:r:R1", "gh:rc:c1"])
+    rig.read(rv("gh:r:R1"), threads=[thread])
+    assert check_block(rig, rig.config).cleared is None
+
+
+def test_a_veto_with_the_source_switched_off_hashes_the_comments_only(rig: Rig) -> None:
+    """R6 (check/respond `apply_verdict` config): the flag is still 1 but the source is off."""
+    thread = builders.thread("gh:rt:t1", [builders.comment("gh:rc:c1", "inline", created_at=AFTER)])
+    rig.read(rv("gh:r:R1"), threads=[thread])
+    assert rig.flag() == 1
+    off = config(on=False)
+    veto(rig, off)
+    assert stored_block_hash(rig) == due.comment_set_sha256(["gh:rc:c1"])
+    assert check_block(rig, off).cleared is None
+    assert due.block_ids(rig.store.conn, rig.pr, off) == ["gh:rc:c1"]
+    assert due.eligible_ids(rig.store.conn, rig.pr, off) == ["gh:rc:c1"]  # check.py refresh_base
+
+
+def test_a_round_end_block_uses_the_config_of_the_machine(rig: Rig) -> None:
+    """R6 (`Rounds._block`): with the source off the hash is the comment-only one."""
+    from types import SimpleNamespace
+
+    from review_respond.rounds import Rounds
+
+    thread = builders.thread("gh:rt:t1", [builders.comment("gh:rc:c1", "inline", created_at=AFTER)])
+    rig.read(rv("gh:r:R1"), threads=[thread])
+    machine = Rounds(rig.lease, config=config(on=False))
+    with rig.lease.transaction() as conn:
+        assert machine._block(conn, SimpleNamespace(pr=rig.pr), "failed")  # type: ignore[arg-type]
+    assert stored_block_hash(rig) == due.comment_set_sha256(["gh:rc:c1"])
+    assert check_block(rig, config(on=False)).cleared is None
+
+
+def test_the_budget_estimate_counts_the_stored_review_rows(rig: Rig) -> None:
+    """R7: `2 + stored records / 100` with the review rows among the records."""
+    rig.read(*[rv(f"gh:r:R{n}") for n in range(120)])
+    det = Detection(rig.gateway, rig.lease, config())
+    (work,) = det._work(HOST, {rig.pr})
+    assert work == (rig.pr, 120, True) and read_cost(work[1], reviews=work[2]) == 3
+    off = Detection(rig.gateway, rig.lease, config(on=False))
+    assert off._work(HOST, {rig.pr}) == [(rig.pr, 0, False)]
+
+
+class _Boom(Exception):
+    pass
+
+
+@pytest.mark.parametrize("how", ["raise", "retry"])
+def test_the_flag_stays_clear_when_the_review_processing_fails_mid_read(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """R9: the flag is cleared first and set only in the transaction that finished."""
+    from review_respond.handled import HandledSet as Set
+    from review_respond.handled import _Retry  # pyright: ignore[reportPrivateUsage]
+
+    rig.read(rv("gh:r:R1"))
+    assert rig.flag() == 1 and due.eligible_ids(rig.store.conn, rig.pr, rig.config) == ["gh:r:R1"]
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise _Boom if how == "raise" else _Retry
+
+    monkeypatch.setattr(Set, "_apply_reviews", broken)
+    with pytest.raises(_Boom if how == "raise" else CliError):
+        rig.read(rv("gh:r:R1"), rv("gh:r:R2"))
+    assert rig.flag() == 0
+    assert due.eligible_ids(rig.store.conn, rig.pr, rig.config) == []
+    assert [r.id for r in read_records(rig.store.conn, rig.pr)] == ["gh:r:R1"]  # rolled back
+
+
+def test_a_review_submitted_exactly_at_the_watermark_is_unhandled(rig: Rig) -> None:
+    """R10 (5a): only a review before the watermark is seen."""
+    rig.read()  # the watermark is the clock now
+    assert reviewsrc.watermark(rig.store.conn, f"{HOST}/org/repo") == (
+        rig.gateway.clock.now().timestamp()
+    )
+    rig.read(
+        rv("gh:r:at", submitted_at=NOW_ISO), rv("gh:r:before", submitted_at="2026-01-01T11:59:59Z")
+    )
+    assert rig.record("gh:r:at").state == "unhandled"
+    assert rig.record("gh:r:before").state == "seen"
+
+
+def test_the_cutoff_is_the_watermark_not_the_clock_of_the_read(rig: Rig) -> None:
+    """R10 (5c): watermark T0, an hour later a review from T0 + 30 min is unhandled."""
+    rig.read()
+    rig.gateway.clock.advance(3600)  # type: ignore[attr-defined]
+    rig.read(rv("gh:r:mid", submitted_at=LATER_ISO))
+    assert rig.record("gh:r:mid").state == "unhandled"
+
+
+def test_a_read_without_a_watermark_cuts_off_at_now(rig: Rig) -> None:
+    """R10 (5d): review_since None (never set by the reader) is the recording time."""
+    rig.read()  # stores installed_at
+    stored = get_pr(rig.store.conn, rig.pr)
+    assert stored is not None
+    from review_respond.detect import ReadReview, ReviewRead
+    from review_respond.eligibility import ELIGIBLE
+
+    old = ReadReview("gh:r:old", "acct-r", "r", False, "commented", None, BEFORE, "x", False)
+    new = ReadReview("gh:r:new", "acct-r", "r", False, "commented", None, AFTER, "y", False)
+    rig.hs.record_read(
+        stored,
+        CommentRead(
+            rig.pr, builders.HEAD_A, True, (), {},
+            reviews=ReviewRead(rig.pr, builders.HEAD_A, True, (old, new)),
+            review_verdicts={"gh:r:old": ELIGIBLE, "gh:r:new": ELIGIBLE}, review_since=None,
+        ),
+    )  # fmt: skip
+    assert rig.record("gh:r:old").state == "seen"  # 11:00 is before now (12:00)
+    assert rig.record("gh:r:new").state == "unhandled"  # 13:00 is after it
+
+
+def test_a_state_flip_with_the_same_body_keeps_a_handled_review_handled(rig: Rig) -> None:
+    """R11: COMMENTED -> CHANGES_REQUESTED alone is not an edit."""
+    rig.read(rv("gh:r:R1", "same", state="commented"))
+    rig.hs.deliver(rig.pr, ["gh:r:R1"], round_id="rd-aaaaaaaa")
+    rig.hs.mark_handled(rig.pr, "rd-aaaaaaaa")
+    rig.read(rv("gh:r:R1", "same", state="changes_requested"))
+    after = rig.record("gh:r:R1")
+    assert (after.state, after.edited, after.review_state, after.eligible) == (
+        "handled", False, "changes_requested", True,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("body", ["", "  \n", "​", "⠀"])
+def test_a_stored_review_that_reads_empty_is_empty_body_and_not_eligible(
+    rig: Rig, body: str
+) -> None:
+    """R12: every blank spelling is `empty_body`, and the review leaves the eligible set."""
+    rig.read(rv("gh:r:R1", "words"))
+    rig.read(rv("gh:r:R1", body))
+    assert verdict(rig, "gh:r:R1") == (False, "empty_body")
+    assert due.eligible_ids(rig.store.conn, rig.pr, rig.config) == []
+
+
+def test_begin_command_sets_a_watermark_for_a_configured_repo_with_no_stored_pr(
+    rig: Rig,
+) -> None:
+    """R13 (11c)."""
+    other = f"{HOST}/other/fresh"
+    cfg = config(on=False, repos={other: {"review_bodies": {"enabled": True}}})
+    done = begin(rig, cfg)
+    assert done.set_for == (other,)
+    assert reviewsrc.watermark(rig.store.conn, other) == rig.gateway.clock.now().timestamp()
+    assert repo_since(rig) is None  # the stored PR's repo has the source off
+
+
+def test_begin_command_deletes_a_leftover_watermark_of_a_repo_with_no_pr_and_no_config(
+    rig: Rig,
+) -> None:
+    """R13 (11d)."""
+    gone = f"{HOST}/gone/repo"
+    with rig.lease.transaction() as conn:
+        conn.execute("INSERT INTO review_bodies_since (repo, since) VALUES (?, ?)", (gone, 1.0))
+    done = begin(rig, config(on=False))
+    assert gone in done.cleared
+    assert reviewsrc.watermark(rig.store.conn, gone) is None
+
+
+@pytest.mark.fakes_may_remain  # the scripted reviews answer is never asked for
+def test_a_reviews_read_error_other_than_lower_failed_propagates_unlogged(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R15 (12a): only `lower_failed` is a failed read; a missing tool is not swallowed."""
+    from review_respond import detect
+
+    def missing(gateway: Gateway, pr: str) -> None:
+        raise CliError("tool_missing", "forgectl is missing")
+
+    monkeypatch.setattr(detect, "read_pr_reviews", missing)
+    with pytest.raises(CliError) as caught:
+        rig.read(rv("gh:r:R1"))
+    assert caught.value.code == "tool_missing"
+    assert rig.warnings() == []
+    assert rig.flag() == 0

@@ -348,7 +348,7 @@ class _Pass:
                 result, "hook_" + ("vetoed" if verdict.verdict == "veto" else "escalated")
             )
             return False
-        machine = rounds.Rounds(lease, log=self.ctx.log)
+        machine = rounds.Rounds(lease, log=self.ctx.log, config=self.settings)
         try:
             row = machine.create(
                 result.pr,

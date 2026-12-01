@@ -327,7 +327,9 @@ class HandledSet:
         bodies = [(c.id, c.body) for c in read.comments]
         if read.reviews is not None:  # a never-stored empty review is not stored at all
             bodies += [
-                (r.id, r.body) for r in read.reviews.reviews if r.id in known or r.body.strip()
+                (r.id, r.body)
+                for r in read.reviews.reviews
+                if r.id in known or not body_is_empty(r.body)
             ]
         for comment_id, body in bodies:
             digest = _digest(body)
@@ -377,7 +379,9 @@ class HandledSet:
         if read.reviews is not None:
             self._apply_reviews(conn, pr, read, rows, files, now, record_open)
         if self._attention_ineligible:
-            self._ineligible_attention(conn, pr.pr, now)
+            self._ineligible_attention(
+                conn, pr.pr, now, read.reviews_on or read.reviews is not None
+            )
         if read.complete:  # the records now match the read that detect.py stamped as read
             conn.execute("UPDATE prs SET records_current = 1, rev = rev + 1 WHERE pr = ?", (pr.pr,))
         if read.reviews is not None and read.reviews.complete:
@@ -472,15 +476,18 @@ class HandledSet:
         }
         self._update_row(conn, row, host, r.body, eligible, False, now, files, record_open)
 
-    def _ineligible_attention(self, conn: sqlite3.Connection, pr: str, now: float) -> None:
+    def _ineligible_attention(
+        self, conn: sqlite3.Connection, pr: str, now: float, reviews_on: bool
+    ) -> None:
         """``post-attention`` ``ineligible_comment``: once per PR, for the first comment that is
         ineligible because its author is unknown or has no write access. ``own``, ``bot``,
         ``resolved``, ``minimized`` and ``unknown_access`` (a lookup that may pass on the next
-        read) are not actionable and never fire it."""
+        read) are not actionable and never fire it. Review bodies count only while the source is on
+        for the repo (``reviews_on``), as in every other count."""
         count = conn.execute(
             "SELECT count(*) FROM comments WHERE pr = ? AND eligible = 0 AND state != 'deleted'"
-            " AND reason IN ('unknown_author', 'no_access')",
-            (pr,),
+            " AND reason IN ('unknown_author', 'no_access') AND (kind = 'comment' OR ? = 1)",
+            (pr, int(reviews_on)),
         ).fetchone()[0]
         if count:
             outbox.queue_attention(

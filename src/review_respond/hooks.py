@@ -408,7 +408,7 @@ def apply_verdict(
     if verdict.verdict not in ("veto", "escalate"):
         raise ValueError("only a veto or an escalation blocks")
     reason = "hook_vetoed" if verdict.verdict == "veto" else "hook_escalated"
-    new = due.set_block_in(conn, pr, reason, due.eligible_ids(conn, pr, config), now=now)
+    new = due.set_block_in(conn, pr, reason, due.block_ids(conn, pr, config), now=now)
     if new and reason == "hook_escalated":
         outbox.queue_attention(
             conn, object_type="pr", object_id=pr, reason="escalated",

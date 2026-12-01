@@ -368,3 +368,17 @@ def test_a_job_never_selects_a_review_record(
     assert sc.job() == 0
     assert sc.round()["cancel_reason"] == "nothing_to_respond"
     assert sc.comment_states()[R1] == "unhandled"
+
+
+@pytest.mark.fakes_may_remain
+def test_a_job_start_with_an_old_forgectl_and_the_source_on_is_tool_too_old(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R15 (12f): the job holds forgectl to the higher minimum while the source is on."""
+    from tests.test_validate import stub_version
+
+    script_reviews(world)
+    sc = make_round(world, capsys, comments=[], review_bodies={"enabled": True})
+    stub_version(world, "forgectl", "forgectl 0.56.0")
+    assert sc.job() == 12
+    assert sc.round()["state"] == "queued"

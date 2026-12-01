@@ -150,7 +150,7 @@ class Finalizer:
         second start of the same round exits 0)."""
         if self.placement is None:
             raise CliError("internal", "the reconcile needs a placement to submit a job")
-        placed = self.placement.submit(Rounds(pr_lease, log=self.log), row)
+        placed = self.placement.submit(Rounds(pr_lease, log=self.log, config=self.cfg), row)
         self.log.warning("job_resubmitted", round=row.id, key=placed.how)
         return Reconciled("resubmitted", placed=placed.how)
 
@@ -190,7 +190,7 @@ class Finalizer:
         if lease is None:
             return Reconciled("held")
         try:
-            moved: Transition = Rounds(lease, log=self.log).reconcile_lost(row.id)
+            moved: Transition = Rounds(lease, log=self.log, config=self.cfg).reconcile_lost(row.id)
         finally:
             lease.release()
         if not moved.changed:
@@ -383,7 +383,7 @@ class Finalizer:
             if self._accept(a, row, root)  # pyright: ignore[reportUnknownArgumentType]
         ]
         if len(accepted) == 1:
-            moved = Rounds(lease, log=self.log).record_agent(row.id, accepted[0])
+            moved = Rounds(lease, log=self.log, config=self.cfg).record_agent(row.id, accepted[0])
             self._step(row.id, "agent_found")
             return moved.row if moved.changed or moved.row.agent_id else None
         self._step(row.id, "agent_missing", level="warn")

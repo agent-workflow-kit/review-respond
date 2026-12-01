@@ -176,7 +176,7 @@ class Stopper:
         return None
 
     def _act(self, lease: Lease, row: RoundRow, reason: str) -> Stopped:
-        machine = Rounds(lease, log=self.log)
+        machine = Rounds(lease, log=self.log, config=self.cfg)
         flagged = machine.request_cancel(row.id, reason)
         changed = flagged.changed
         row = flagged.row

@@ -321,7 +321,7 @@ class Job:
         exactly as ``_job`` does after its ``wait``."""
         job = cls(ctx, settings, store, row.id)
         job.lease = lease
-        job.rounds = Rounds(lease, log=job.log)
+        job.rounds = Rounds(lease, log=job.log, config=settings)
         job.pr, job.repo = row.pr, repo
         job.agent_id = row.agent_id
         job.started = row.counted
@@ -349,7 +349,7 @@ class Job:
         if lease is None:
             return 0  # a live holder has the round
         self.lease = lease
-        self.rounds = Rounds(lease, log=self.log)
+        self.rounds = Rounds(lease, log=self.log, config=self.cfg)
         previous: Any = None
         installed = False
         try:
@@ -573,7 +573,9 @@ class Job:
         for rec in HandledSet(pr_lease).records(self.pr):
             if rec.kind == "review":
                 # TODO(#108): select review bodies (read.reviews, gated like due.py) into the
-                # prompt; until then a review record is never delivered by a job.
+                # prompt. Until #108 a review-only PR is due, `check` starts a round per pass and
+                # this job cancels it nothing_to_respond (not counted); #109 must not lift the
+                # enabled:true refusal before #108.
                 continue
             c = by_id.get(rec.id)
             if c is None or not rec.eligible:
