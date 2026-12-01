@@ -169,6 +169,13 @@ class PromptComment:
     path: str | None = None
     line: int | None = None
     side: str | None = None
+    # 1.x review bodies (design D-38): ``kind == "review"`` renders the `review` header with
+    # ``review_state`` and ``commit_sha``; ``review_id`` on a comment names the review it belongs to
+    # (the job passes it only while the source is on for the repo).
+    kind: str = "comment"
+    review_state: str | None = None
+    commit_sha: str | None = None
+    review_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -225,17 +232,27 @@ def _body_lines(body: str, cap: int) -> tuple[list[str], int]:
 
 
 def _render_comment(c: PromptComment, cap: int) -> tuple[str, bool]:
+    review = c.kind == "review"
     head = (
-        "comment"
+        ("review" if review else "comment")
         + _field("id", c.id)
         + (" author=none" if not c.author_login else _field("author", c.author_login))
     )
     if c.edited:
         head += " edited=true"
+    if review:
+        # a review body has no thread, reply target or location; every value is quoted and
+        # sanitized like the other header fields, `commit` is the bare word `none` when absent
+        head += _field("state", c.review_state)
+        head += " commit=none" if not c.commit_sha else _field("commit", c.commit_sha)
+        lines, cut = _body_lines(c.body, cap)
+        return neutralize_fence("\n".join([head, *lines]) + "\n"), bool(cut)
     if c.thread_id:  # None or '' (a review body has no thread) prints no `thread=`
         head += _field("thread", c.thread_id)
     if c.reply_to is not None:
         head += _field("reply_to", c.reply_to)
+    if c.review_id:
+        head += _field("review", c.review_id)
     if c.outdated is not None:
         head += f" outdated={'true' if c.outdated else 'false'}"
     if c.path is not None:
@@ -260,6 +277,11 @@ def _omitted_marker(rest: Sequence[PromptComment]) -> str:
     )
 
 
+def _order(c: PromptComment) -> tuple[float, int, str]:
+    """Oldest settle first; on a tie a review body before comments, then the id (D-38)."""
+    return (c.settle_ts, 0 if c.kind == "review" else 1, c.id)
+
+
 def _size(text: str) -> int:
     return len(text.encode("utf-8"))
 
@@ -278,12 +300,12 @@ def build_prompt(
 ) -> BuiltPrompt:
     """Build the prompt of one round.
 
-    ``comments`` are taken oldest first by ``settle_ts`` (ties by id). Selection is
-    deterministic: comments are added whole while the prompt, with the omission marker for the
-    rest, stays within ``limit_bytes`` UTF-8 bytes; the first comment that does not fit and all
-    later ones are omitted. A first comment that does not fit alone has its body cut to what
-    remains (with a visible marker) unless fewer than ``MIN_FIRST_BODY_BYTES`` would be left,
-    which is ``over_limit``. A body over ``MAX_BODY_BYTES`` is cut with a marker and still
+    ``comments`` are taken oldest first by ``settle_ts`` (ties: a review body first, then id).
+    Selection is deterministic: comments are added whole while the prompt, with the omission
+    marker for the rest, stays within ``limit_bytes`` UTF-8 bytes; the first comment that does
+    not fit and all later ones are omitted. A first comment that does not fit alone has its body
+    cut to what remains (with a visible marker) unless fewer than ``MIN_FIRST_BODY_BYTES`` would
+    be left, which is ``over_limit``. A body over ``MAX_BODY_BYTES`` is cut with a marker and still
     delivered. A ``note`` over ``MAX_NOTE_BYTES`` is refused (usage). The nonce comes from
     ``nonce_source`` and is regenerated while it occurs in any text of the prompt.
     """
@@ -297,7 +319,7 @@ def build_prompt(
             raise CliError("usage", f"the note is larger than {MAX_NOTE_BYTES} bytes")
         note_text = sanitize(note, newlines=True)
     root_text = sanitize(root)
-    ordered = sorted(comments, key=lambda c: (c.settle_ts, c.id))
+    ordered = sorted(comments, key=_order)
 
     for _ in range(NONCE_ATTEMPTS):
         nonce = nonce_source()
