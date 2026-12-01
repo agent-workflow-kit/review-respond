@@ -216,10 +216,23 @@ def _flag(value: bool | None) -> int | None:
     return None if value is None else int(value)
 
 
-def _stored_value(row: CommentRecord, key: str) -> object:
-    """A host-reported column of a stored row as ``_update_row`` compares it (flags as 0/1)."""
-    value = getattr(row, key)
-    return value if value is None or not isinstance(value, bool) else int(value)
+def _stored_values(row: CommentRecord) -> dict[str, object]:
+    """The host-reported columns of a stored row as ``_update_row`` compares them (flags as 0/1)."""
+    return {
+        "thread_id": row.thread_id,
+        "author_id": row.author_id,
+        "author_login": row.author_login,
+        "host_updated_at": row.host_updated_at,
+        "eligible": int(row.eligible),
+        "reason": row.reason,
+        "thread_resolved": int(row.thread_resolved),
+        "outdated": _flag(row.outdated),
+        "path": row.path,
+        "line": row.line,
+        "reply_to": row.reply_to,
+        "review_id": row.review_id,
+        "review_state": row.review_state,
+    }
 
 
 class HandledSet:
@@ -559,7 +572,8 @@ class HandledSet:
         """The host-reported columns, the edit and the resolution rows, for a comment or a review
         body (a review is never ``resolved``; its edit row reads "still eligible")."""
         digest = _digest(body)
-        before: dict[str, object] = {k: _stored_value(row, k) for k in host}
+        stored = _stored_values(row)
+        before = {k: stored[k] for k in host}
         changes = {k: v for k, v in host.items() if before[k] != v}
         if digest != row.body_sha256:  # an edit restarts the settle time, a restore too
             if digest not in files:
