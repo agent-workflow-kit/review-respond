@@ -35,7 +35,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any, Final
 
-from . import due, lineage, outbox, pending, rounds
+from . import due, lineage, outbox, pending, reviewsrc, rounds
 from .config import Config
 from .detect import Detection, StoredPr, get_pr
 from .errors import CliError
@@ -172,11 +172,25 @@ def refuse_round_limit(
         )
 
 
-def comment_ids(conn: sqlite3.Connection, pr: str, *, include_existing: bool) -> list[str]:
+def comment_ids(
+    conn: sqlite3.Connection, pr: str, *, include_existing: bool, reviews_on: bool
+) -> list[str]:
     """The eligible comments a round would answer: the unhandled ones, and with
-    ``--include-existing`` the ``seen`` ones too."""
+    ``--include-existing`` the ``seen`` ones too. Review bodies count while the source is on for
+    the repo and the PR's review records are current (``reviewsrc.visible``)."""
     wanted = {"unhandled", "seen"} if include_existing else {"unhandled"}
-    found = [r.id for r in read_records(conn, pr, None) if r.eligible and r.state in wanted]
+    visible, flag = reviewsrc.visible(conn, on=reviews_on)
+    current = {
+        r[0]
+        for r in conn.execute(
+            f"SELECT comment_id FROM comments WHERE pr = ? AND {visible}", (pr, flag)
+        )
+    }
+    found = [
+        r.id
+        for r in read_records(conn, pr, None)
+        if r.eligible and r.state in wanted and r.id in current
+    ]
     return sorted(found)
 
 
@@ -198,7 +212,12 @@ def _dry_run(ctx: Context, settings: Config, req: Request) -> Outcome:
     busy = bool(rounds.round_facts(store.conn, req.pr).agent_busy)
     refuse_live(busy=busy, agent_id=None)
     refuse_round_limit(store.conn, settings, stored, req.force)
-    ids = comment_ids(store.conn, req.pr, include_existing=req.include_existing)
+    ids = comment_ids(
+        store.conn,
+        req.pr,
+        include_existing=req.include_existing,
+        reviews_on=reviewsrc.source_on(settings, stored.repo),
+    )
     if not ids:
         raise CliError("nothing_to_respond", "no eligible unhandled comment")
     payload = {"dry_run": True, "round": None, "comment_ids": ids}
@@ -262,6 +281,8 @@ def _start(
     if state is None:
         raise CliError("internal", "respond needs the state directory")
     conn = store.conn
+    # the start-of-command step (D-33), independent of any PR read
+    reviewsrc.begin_command(lease, settings, store.clock.now().timestamp())
     det = Detection(
         gateway,
         lease,
@@ -292,7 +313,12 @@ def _start(
         )
     refuse_live(busy=base.busy, agent_id=base.agent_id)
     refuse_round_limit(conn, settings, stored, req.force)
-    ids = comment_ids(conn, req.pr, include_existing=req.include_existing)
+    ids = comment_ids(
+        conn,
+        req.pr,
+        include_existing=req.include_existing,
+        reviews_on=reviewsrc.source_on(settings, stored.repo),
+    )
     if not ids:
         raise CliError("nothing_to_respond", "no eligible unhandled comment")
     placement = Placement(settings, state, gateway, config=ctx.config, log=ctx.log)
@@ -307,7 +333,9 @@ def _start(
     )
     if not verdict.proceeds:
         with lease.transaction() as tx:
-            apply_verdict(tx, req.pr, verdict, now=lease.store.clock.now().timestamp())
+            apply_verdict(
+                tx, req.pr, verdict, now=lease.store.clock.now().timestamp(), config=settings
+            )
         error = verdict.error()
         assert error is not None
         raise error

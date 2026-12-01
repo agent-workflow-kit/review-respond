@@ -33,7 +33,8 @@ from hashlib import sha256
 from typing import Any, Final
 
 from . import outbox
-from .detect import CommentRead, ReadComment, StoredPr, absent_comment_ids
+from .artifact import body_is_empty
+from .detect import CommentRead, ReadComment, ReadReview, StoredPr, absent_comment_ids
 from .errors import CliError
 from .prompt import sanitize
 from .store import Lease, StateDir, Store, cas_update
@@ -215,6 +216,12 @@ def _flag(value: bool | None) -> int | None:
     return None if value is None else int(value)
 
 
+def _stored_value(row: CommentRecord, key: str) -> object:
+    """A host-reported column of a stored row as ``_update_row`` compares it (flags as 0/1)."""
+    value = getattr(row, key)
+    return value if value is None or not isinstance(value, bool) else int(value)
+
+
 class HandledSet:
     def __init__(
         self,
@@ -304,10 +311,15 @@ class HandledSet:
     ) -> dict[str, str]:
         """body sha256 -> stored file name, for every body that is new or changed."""
         files: dict[str, str] = {}
-        for c in read.comments:
-            digest = _digest(c.body)
-            if known.get(c.id) != digest and digest not in files:
-                files[digest] = stored.put_file(pr.digest, _cut(c.body))
+        bodies = [(c.id, c.body) for c in read.comments]
+        if read.reviews is not None:  # a never-stored empty review is not stored at all
+            bodies += [
+                (r.id, r.body) for r in read.reviews.reviews if r.id in known or r.body.strip()
+            ]
+        for comment_id, body in bodies:
+            digest = _digest(body)
+            if known.get(comment_id) != digest and digest not in files:
+                files[digest] = stored.put_file(pr.digest, _cut(body))
         return files
 
     def _apply(
@@ -341,13 +353,111 @@ class HandledSet:
                 self._insert(conn, pr, c, eligible, reason, installed, now, files)
             elif existing.state != "deleted":
                 self._update(conn, existing, c, eligible, reason, now, files, record_open)
-        live = [r.id for r in rows.values() if r.state not in ("deleted", "delivered")]
+        # a comment read says nothing about review records (a different read proves their absence)
+        live = [
+            r.id
+            for r in rows.values()
+            if r.kind == "comment" and r.state not in ("deleted", "delivered")
+        ]
         for comment_id in sorted(absent_comment_ids(live, read)):
             self._change(conn, rows[comment_id], {"state": "deleted"}, now)
+        if read.reviews is not None:
+            self._apply_reviews(conn, pr, read, rows, files, now, record_open)
         if self._attention_ineligible:
             self._ineligible_attention(conn, pr.pr, now)
         if read.complete:  # the records now match the read that detect.py stamped as read
             conn.execute("UPDATE prs SET records_current = 1, rev = rev + 1 WHERE pr = ?", (pr.pr,))
+        if read.reviews is not None and read.reviews.complete:
+            # the review records match a complete reviews read whose processing finished (D-34)
+            conn.execute(
+                "UPDATE prs SET review_records_current = 1, rev = rev + 1 WHERE pr = ?", (pr.pr,)
+            )
+
+    def _apply_reviews(
+        self,
+        conn: sqlite3.Connection,
+        pr: StoredPr,
+        read: CommentRead,
+        rows: dict[str, CommentRecord],
+        files: dict[str, str],
+        now: float,
+        record_open: Callable[[], bool],
+    ) -> None:
+        """Review bodies (1.x): the rules of ``_insert``/``_update`` with the review differences
+        (docs/interface.md: Review bodies: handled set). Every row written has kind `review` and a
+        non-null `review_state` (this writer owns that invariant; the migration has no CHECK)."""
+        assert read.reviews is not None
+        since = read.review_since if read.review_since is not None else now
+        for r in read.reviews.reviews:
+            verdict = read.review_verdicts.get(r.id)
+            eligible, reason = (
+                (verdict.eligible, verdict.reason) if verdict else (False, "unknown_access")
+            )
+            existing = rows.get(r.id)
+            if existing is None:
+                if not body_is_empty(r.body):  # a never-stored empty review is skipped
+                    self._insert_review(conn, pr, r, eligible, reason, since, now, files)
+            elif existing.state != "deleted" and existing.kind == "review":
+                self._update_review(conn, existing, r, eligible, reason, now, files, record_open)
+        if read.reviews.complete:  # only a complete read proves a review gone
+            seen = {r.id for r in read.reviews.reviews}
+            for row in rows.values():
+                if (
+                    row.kind == "review"
+                    and row.state not in ("deleted", "delivered")
+                    and row.id not in seen
+                ):
+                    self._change(conn, row, {"state": "deleted"}, now)
+
+    def _insert_review(
+        self,
+        conn: sqlite3.Connection,
+        pr: StoredPr,
+        r: ReadReview,
+        eligible: bool,
+        reason: str | None,
+        since: float,
+        now: float,
+        files: dict[str, str],
+    ) -> None:
+        digest = _digest(r.body)
+        if digest not in files:
+            raise _Retry
+        # submitted before the repo watermark: `seen` (opting in never answers old reviews)
+        state = "seen" if parse_instant(r.submitted_at).timestamp() < since else "unhandled"
+        conn.execute(
+            "INSERT INTO comments (pr, comment_id, thread_id, author_id, author_login, created_at,"
+            " host_updated_at, body_sha256, body_file, body_bytes, first_seen_at, body_seen_at,"
+            " state, eligible, reason, thread_resolved, unhandled_since, kind, review_state)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                pr.pr, r.id, "", r.author_id, r.author_login, r.submitted_at, r.submitted_at,
+                digest, files[digest], len(r.body.encode("utf-8", "replace")), now, now, state,
+                int(eligible), reason, 0, now if state == "unhandled" else None, "review", r.state,
+            ),
+        )  # fmt: skip
+
+    def _update_review(
+        self,
+        conn: sqlite3.Connection,
+        row: CommentRecord,
+        r: ReadReview,
+        eligible: bool,
+        reason: str | None,
+        now: float,
+        files: dict[str, str],
+        record_open: Callable[[], bool],
+    ) -> None:
+        # a state change alone changes `review_state` and eligibility, never `edited`, the settle
+        # time or a pending reply; a new body hash is the edit (D-37)
+        host: dict[str, object] = {
+            "author_id": r.author_id,
+            "author_login": r.author_login,
+            "eligible": int(eligible),
+            "reason": reason,
+            "review_state": r.state,
+        }
+        self._update_row(conn, row, host, r.body, eligible, False, now, files, record_open)
 
     def _ineligible_attention(self, conn: sqlite3.Connection, pr: str, now: float) -> None:
         """``post-attention`` ``ineligible_comment``: once per PR, for the first comment that is
@@ -394,14 +504,14 @@ class HandledSet:
             "INSERT INTO comments (pr, comment_id, thread_id, author_id, author_login, created_at,"
             " host_updated_at, body_sha256, body_file, body_bytes, first_seen_at, body_seen_at,"
             " state, handled_sha256, handled_reason, eligible, reason, thread_resolved, outdated,"
-            " path, line, reply_to, unhandled_since)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " path, line, reply_to, unhandled_since, review_id)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 pr.pr, c.id, c.thread_id, c.author_id, c.author_login, c.created_at,
                 c.updated_at, digest, files[digest], len(c.body.encode("utf-8", "replace")),
                 now, now, state, handled_sha, handled_reason, int(eligible), reason,
                 int(c.thread_resolved), _flag(c.thread_outdated), c.path, c.line, c.reply_to,
-                now if state == "unhandled" else None,
+                now if state == "unhandled" else None, c.review_id,
             ),
         )  # fmt: skip
 
@@ -416,7 +526,6 @@ class HandledSet:
         files: dict[str, str],
         record_open: Callable[[], bool],
     ) -> None:
-        digest = _digest(c.body)
         host: dict[str, object] = {
             "thread_id": c.thread_id,
             "author_id": c.author_id,
@@ -429,20 +538,28 @@ class HandledSet:
             "path": c.path,
             "line": c.line,
             "reply_to": c.reply_to,
+            "review_id": c.review_id,
         }
-        before: dict[str, object] = {
-            "thread_id": row.thread_id,
-            "author_id": row.author_id,
-            "author_login": row.author_login,
-            "host_updated_at": row.host_updated_at,
-            "eligible": int(row.eligible),
-            "reason": row.reason,
-            "thread_resolved": int(row.thread_resolved),
-            "outdated": _flag(row.outdated),
-            "path": row.path,
-            "line": row.line,
-            "reply_to": row.reply_to,
-        }
+        self._update_row(
+            conn, row, host, c.body, eligible, c.thread_resolved, now, files, record_open
+        )
+
+    def _update_row(
+        self,
+        conn: sqlite3.Connection,
+        row: CommentRecord,
+        host: dict[str, object],
+        body: str,
+        eligible: bool,
+        resolved: bool,
+        now: float,
+        files: dict[str, str],
+        record_open: Callable[[], bool],
+    ) -> None:
+        """The host-reported columns, the edit and the resolution rows, for a comment or a review
+        body (a review is never ``resolved``; its edit row reads "still eligible")."""
+        digest = _digest(body)
+        before: dict[str, object] = {k: _stored_value(row, k) for k in host}
         changes = {k: v for k, v in host.items() if before[k] != v}
         if digest != row.body_sha256:  # an edit restarts the settle time, a restore too
             if digest not in files:
@@ -450,11 +567,11 @@ class HandledSet:
             changes.update(
                 body_sha256=digest,
                 body_file=files[digest],
-                body_bytes=len(c.body.encode("utf-8", "replace")),
+                body_bytes=len(body.encode("utf-8", "replace")),
                 body_seen_at=now,
             )
         # `delivered` keeps its state until its round ends; the next read applies the rest
-        if row.state in ("seen", "unhandled", "handled") and c.thread_resolved:
+        if row.state in ("seen", "unhandled", "handled") and resolved:
             if row.state != "handled":  # a comment a round handled keeps its round and no reason
                 changes.update(
                     state="handled", handled_reason="resolved", handled_sha256=digest, edited=0

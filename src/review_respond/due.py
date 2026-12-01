@@ -41,7 +41,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Final
 
-from . import outbox
+from . import outbox, reviewsrc
 from .config import Config
 from .durations import duration_ms
 from .errors import CliError
@@ -117,6 +117,9 @@ class DueInputs:
     now: float
     eligible: tuple[Candidate, ...]
     facts: RoundFacts
+    # 1.x: review bodies are on for the PR's repo in the current config. A review record counts
+    # only then and only while the PR's `review_records_current` is set (reviewsrc.visible).
+    reviews_on: bool = False
 
 
 @dataclass(frozen=True)
@@ -345,7 +348,9 @@ def apply(lease: Lease, pr: str, i: DueInputs) -> Applied:
             return Applied(False, "stale_records")
         if _parse_block(row[1]) != i.block:
             return Applied(False, "block_changed")
-        if [cid for cid, *_ in _eligible_rows(conn, pr)] != [c.id for c in i.eligible]:
+        if [cid for cid, *_ in _eligible_rows(conn, pr, i.reviews_on)] != [
+            c.id for c in i.eligible
+        ]:
             return Applied(False, "stale")
         rev = row[0]
         if decision.clear is not None:
@@ -381,19 +386,34 @@ def apply(lease: Lease, pr: str, i: DueInputs) -> Applied:
 # ---- from the stored rows ------------------------------------------------------------------------
 
 
-def _eligible_rows(conn: sqlite3.Connection, pr: str) -> list[tuple[str, float, float]]:
-    """(id, settle_ts, unhandled_since) of the eligible unhandled comments, oldest settle first."""
+def _eligible_rows(
+    conn: sqlite3.Connection, pr: str, reviews_on: bool
+) -> list[tuple[str, float, float]]:
+    """(id, settle_ts, unhandled_since) of the eligible unhandled comments, oldest settle first.
+    Review bodies count only while the source is on for the repo and the PR's review records are
+    current (``reviewsrc.visible``)."""
+    visible, flag = reviewsrc.visible(conn, on=reviews_on)
     rows = conn.execute(
         "SELECT comment_id, body_seen_at, coalesce(unhandled_since, first_seen_at) FROM comments"
-        " WHERE pr = ? AND state = 'unhandled' AND eligible = 1 ORDER BY body_seen_at, comment_id",
-        (pr,),
+        f" WHERE pr = ? AND state = 'unhandled' AND eligible = 1 AND {visible}"
+        " ORDER BY body_seen_at, comment_id",
+        (pr, flag),
     ).fetchall()
     return [(r[0], r[1], r[2]) for r in rows]
 
 
-def eligible_ids(conn: sqlite3.Connection, pr: str) -> list[str]:
-    """The ids of the eligible unhandled comments (the set a block's hash covers)."""
-    return [cid for cid, *_ in _eligible_rows(conn, pr)]
+def eligible_ids(conn: sqlite3.Connection, pr: str, config: Config | None = None) -> list[str]:
+    """The ids of the eligible unhandled comments (the set a block's hash covers). Without
+    ``config`` review bodies count while the PR's review records are current (the callers that
+    have no config: a block set by a round's end); with it the source must also be on."""
+    return [cid for cid, *_ in _eligible_rows(conn, pr, _reviews_on(conn, pr, config))]
+
+
+def _reviews_on(conn: sqlite3.Connection, pr: str, config: Config | None) -> bool:
+    if config is None:
+        return True
+    row = conn.execute("SELECT repo FROM prs WHERE pr = ?", (pr,)).fetchone()
+    return row is not None and reviewsrc.source_on(config, row[0])
 
 
 def load_inputs(
@@ -416,6 +436,10 @@ def load_inputs(
         max_rounds=settings.max_rounds,
         settle_seconds=settle_seconds(settings.settle),
         now=now,
-        eligible=tuple(Candidate(cid, ts, first) for cid, ts, first in _eligible_rows(conn, pr)),
+        eligible=tuple(
+            Candidate(cid, ts, first)
+            for cid, ts, first in _eligible_rows(conn, pr, settings.review_bodies_enabled)
+        ),
         facts=facts,
+        reviews_on=settings.review_bodies_enabled,
     )

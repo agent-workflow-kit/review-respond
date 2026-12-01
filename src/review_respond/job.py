@@ -415,7 +415,7 @@ class Job:
         if row.cancel_requested_at is not None:
             self.rounds.cancel_flagged(self.rid)
             return 0
-        deps.require(self.gw, "forgectl", "wtctl")
+        deps.require(self.gw, "forgectl", "wtctl", reviews_on=deps.review_bodies_on(self.cfg))
         deps.require(self.spawn_gw, "agent-spawn")
         stored = self.store.conn.execute(
             "SELECT repo, digest FROM prs WHERE pr = ?", (row.pr,)
@@ -571,6 +571,10 @@ class Job:
         by_id = {c.id: c for c in read.comments}
         picked: list[PromptComment] = []
         for rec in HandledSet(pr_lease).records(self.pr):
+            if rec.kind == "review":
+                # TODO(#108): select review bodies (read.reviews, gated like due.py) into the
+                # prompt; until then a review record is never delivered by a job.
+                continue
             c = by_id.get(rec.id)
             if c is None or not rec.eligible:
                 continue

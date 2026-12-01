@@ -362,14 +362,14 @@ def insert_record(
     conn.execute(f"INSERT INTO records ({columns}) VALUES ({marks})", values)
     for position, (comment_id, sha) in enumerate(pairs):
         thread = conn.execute(
-            # TODO(#107): review rows store thread_id as ''; normalize to None here.
+            # a review row stores thread_id as '' (NOT NULL column); a reply has no thread then
             "SELECT thread_id FROM comments WHERE pr = ? AND comment_id = ?",
             (rnd[0], comment_id),
         ).fetchone()
         conn.execute(
             "INSERT INTO record_replies (record, position, comment_id, thread_id, body_sha256,"
             " dedupe_key) VALUES (?, ?, ?, ?, ?, ?)",
-            (record_id, position, comment_id, None if thread is None else thread[0], sha,
+            (record_id, position, comment_id, thread[0] or None if thread else None, sha,
              dedupe_key(record_id, comment_id)),
         )  # fmt: skip
     outbox.queue_post_pending(conn, record_id, now)

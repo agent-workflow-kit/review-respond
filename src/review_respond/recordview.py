@@ -70,8 +70,7 @@ def pending_object(record: Record, text: RecordText) -> dict[str, Any]:
     replies = [
         {
             "comment_id": r.comment_id,
-            # TODO(#107): review rows store thread_id as ''; normalize to None here.
-            "thread_id": r.thread_id,
+            "thread_id": r.thread_id or None,  # '' never reaches the output (a review has none)
             "body": sanitize(body, newlines=True),
             "dedupe_key": r.dedupe_key,
             "status": r.status,
