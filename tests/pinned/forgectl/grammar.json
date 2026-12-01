@@ -1,7 +1,7 @@
 {
   "prog": "forgectl",
-  "version": "0.55.2",
-  "source": "forgectl docs/interface.md at v0.55.2: Commands, Global flags, Identifiers, Exit codes. Only the commands in review-respond's Dependencies table. Value grammars follow forgectl's identifiers at that tag (host port 1..65535, no '.' or '..' project segments, no leading '-' owner, logins as GitHub or GitLab define them, a positive --limit up to 1000 with leading zeros allowed, a positive --updated-since duration or an RFC 3339 time).",
+  "version": "0.57.0",
+  "source": "forgectl docs/interface.md at v0.57.0: Commands, Global flags, Identifiers, Exit codes. Only the commands in review-respond's Dependencies table. Value grammars follow forgectl's identifiers at that tag (host port 1..65535, no '.' or '..' project segments, no leading '-' owner, logins as GitHub or GitLab define them, a positive --limit up to 1000 with leading zeros allowed, a positive --updated-since duration or an RFC 3339 time).",
   "globals_before_command": true,
   "duplicate_globals": "error",
   "patterns": {
@@ -47,6 +47,7 @@
     },
     "show": {"positionals": [{"name": "pr", "pattern": "pr"}]},
     "comments": {"positionals": [{"name": "pr", "pattern": "pr"}]},
+    "reviews": {"positionals": [{"name": "pr", "pattern": "pr"}]},
     "access": {"positionals": [{"name": "repo", "pattern": "repo"}, {"name": "user", "pattern": "login"}]},
     "whoami": {
       "flags": {

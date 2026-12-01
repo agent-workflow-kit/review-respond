@@ -81,7 +81,7 @@ The seed's four questions: comment detection (events and watermarks are replaced
 | V-17 | A `--porcelain` push to a real forge reports `!` lines for moved and rejected refs; `ls-remote` decides | git documentation | unverified (live test) |
 | V-18 | forgectl `compare` reports `ahead` from a pushed commit to a later head | forgectl interface | unverified (live test) |
 | V-19 | A host advertises its default branch as the symref of HEAD to `ls-remote --symref` | git documentation; spike B ran against a local bare remote | unverified (live test) |
-| V-20 | 1.x: forgectl `reviews` shape (`{id, author, state, commit_sha, submitted_at, body}`, `gh:r:` ids, no `minimized`, no `updated_at`, pending reviews left out, GitLab always empty) | forgectl 0.55.2 pinned schema and source (`github_snapshot.py`) | verified by reading; unverified live |
+| V-20 | 1.x: forgectl `reviews` shape (`{id, author, state, commit_sha, submitted_at, body, minimized}`, `gh:r:` ids, no `updated_at`, pending reviews left out, GitLab always empty) | forgectl 0.57.0 pinned schema (the release that added `minimized`) and source (`github_snapshot.py`) | verified by reading; `live` (not run): a real `forgectl reviews` on a PR with a hidden review reports `minimized: true` |
 | V-21 | 1.x: `pr-comment reply --to gh:r:<id>` posts a new general comment and reports `threaded: false` | pr-comment and forgectl interfaces; forgectl `github_post.py` | unverified (live test) |
 | V-22 | 1.x: a submitted GitHub review body can be edited (new body, same id) and not deleted; whether it can be minimized (hidden) | GitHub behavior as remembered, not checked | unverified (spike on a throwaway test PR: edit, delete and minimize a review; a negative result removes the D-36 gate) |
 

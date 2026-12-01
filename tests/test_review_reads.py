@@ -110,7 +110,7 @@ def setv(path: tuple[str, ...], value: Any) -> Any:
         target: Any = doc
         for step in path[:-1]:
             target = target[int(step)] if step.isdigit() else target[step]
-        target[path[-1]] = value
+        target[int(path[-1]) if path[-1].isdigit() else path[-1]] = value
 
     return mutate
 

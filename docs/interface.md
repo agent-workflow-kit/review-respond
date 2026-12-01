@@ -24,7 +24,13 @@ review-respond works standalone: forgectl, agent-spawn, pr-comment, wtctl and gi
 | git | A | hardened commit, diff and push (see Hardened git) | 2.34 (the `live` suite runs on the floor before 1.0) |
 | jobsctl | A, optional | the `respond` queue (`add`, `show`, `cancel`, `resolve`) | 0.32.1 |
 
-The forgectl minimum rises to the release that reports `minimized` on reviews, but only when review bodies are on for some repo.
+### Conditional minimums
+
+The forgectl minimum rises to the release that reports `minimized` on reviews, but only when review bodies are on for some repo (the global `review_bodies.enabled` is true, which covers every repo without an entry of its own, or any `repos.<id>.review_bodies.enabled` is true). The pinned forgectl schemas, fakes and goldens are taken from that release.
+
+| Tool | Needed when | Minimum |
+|---|---|---|
+| forgectl | review bodies are on for some repo (`reviews` with `minimized`) | 0.57.0 |
 
 review-respond does not use pr-watch. Any other program (the harness, cron) may run `review-respond check` as an early trigger; `check` is idempotent.
 

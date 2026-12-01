@@ -10,9 +10,10 @@ from __future__ import annotations
 import os
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
+from .config import Config
 from .errors import CliError
 from .gateway import Gateway, GatewayError, Result, parse_version
 
@@ -63,6 +64,28 @@ DEPENDENCIES: Final = (
     _uv("jobsctl", "0.32.1"),
 )
 BY_TOOL: Final = {dep.tool: dep for dep in DEPENDENCIES}
+# The "Conditional minimums" table of docs/interface.md: forgectl's `reviews` reports `minimized`
+# from this release, needed only while review bodies are on for some repo (design D-36).
+# TODO(#107): `check` and `respond` call `require` with `reviews_on` once they read reviews.
+FORGECTL_REVIEWS_MINIMUM: Final = "0.57.0"
+
+
+def effective(dep: Dependency, *, reviews_on: bool) -> Dependency:
+    """``dep`` with the minimum that applies: forgectl's higher one while review bodies are on."""
+    if dep.tool != "forgectl" or not reviews_on:
+        return dep
+    return replace(dep, minimum=FORGECTL_REVIEWS_MINIMUM)
+
+
+def review_bodies_on(config: Config | None) -> bool:
+    """True when review bodies are on for some repo: the global key is true (it covers every repo
+    without an entry of its own) or any ``repos.<id>.review_bodies.enabled`` is true."""
+    if config is None:
+        return False
+    return config.review_bodies.enabled or any(
+        entry.review_bodies.enabled is True for entry in config.repos.values()
+    )
+
 # Required whatever the config says; claude-session depends on `sandbox`, jobsctl is optional.
 ALWAYS_REQUIRED: Final = frozenset({"forgectl", "agent-spawn", "pr-comment", "wtctl", "git"})
 
@@ -141,7 +164,7 @@ def _absent(dep: Dependency, required: bool, *, on_path: bool = False) -> DepSta
     return DepStatus(dep.tool, required, dep.minimum, None, False, "tool_missing", False, message)
 
 
-def require(gateway: Gateway, *tools: str) -> None:
+def require(gateway: Gateway, *tools: str, reviews_on: bool = False) -> None:
     """Exit 12 ``tool_missing`` or ``tool_too_old`` for the first of ``tools`` that fails.
 
     ``gateway`` must be built with ``validate.child_env`` (or an env whose ``PATH`` went through
@@ -149,7 +172,7 @@ def require(gateway: Gateway, *tools: str) -> None:
     program out of the current directory.
     """
     for tool in tools:
-        status = probe(gateway, BY_TOOL[tool], required=True)
+        status = probe(gateway, effective(BY_TOOL[tool], reviews_on=reviews_on), required=True)
         if status.ok:
             continue
         # a failed status always carries its code; anything else is a bug here

@@ -25,7 +25,15 @@ from typing import Any, Final
 
 from . import cron
 from .config import Config, ConfigError, ConfigWarning, load_config
-from .deps import ALWAYS_REQUIRED, DEPENDENCIES, DepStatus, probe, safe_path
+from .deps import (
+    ALWAYS_REQUIRED,
+    DEPENDENCIES,
+    DepStatus,
+    effective,
+    probe,
+    review_bodies_on,
+    safe_path,
+)
 from .errors import EXIT_FAILED, EXIT_OK, CliError
 from .gateway import Gateway, GatewayError
 from .output import Context, Outcome, sanitize_line
@@ -103,7 +111,9 @@ def _check_dependencies(gateway: Gateway, config: Config | None) -> tuple[_Check
     # readable config the default (`required`) applies.
     sandbox_required = config is None or config.sandbox == "required"
     statuses: list[DepStatus] = []
-    for dep in DEPENDENCIES:
+    reviews_on = review_bodies_on(config)
+    for listed in DEPENDENCIES:
+        dep = effective(listed, reviews_on=reviews_on)
         required = dep.tool in ALWAYS_REQUIRED or (
             dep.tool == "claude-session" and sandbox_required
         )

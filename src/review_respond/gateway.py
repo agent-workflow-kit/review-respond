@@ -685,6 +685,11 @@ class Forgectl(_Tool):
     def comments(self, pr: str) -> Result:
         return self._run(["comments", _arg(pr, "pr"), "--json"], max_output=FORGECTL_COMMENTS_CAP)
 
+    def reviews(self, pr: str) -> Result:
+        """``forgectl reviews``: a second read, independent of ``comments`` (1.x, review bodies).
+        Needs forgectl 0.57.0 or newer (``minimized`` on every review)."""
+        return self._run(["reviews", _arg(pr, "pr"), "--json"], max_output=FORGECTL_OUTPUT_CAP)
+
     def access(self, repo: str, user: str) -> Result:
         return self._run(["access", _arg(repo, "repo"), _arg(user, "user"), "--json"])
 
