@@ -9,6 +9,7 @@ import pytest
 
 from review_respond import cli, deps
 from review_respond.config import load_config
+from tests.harness import schemas
 
 ROOT = Path(__file__).resolve().parent.parent
 README = (ROOT / "README.md").read_text()
@@ -134,6 +135,13 @@ def _table_minimums() -> dict[str, str]:
 def test_deps_py_minimums_equal_the_interface_table() -> None:
     table = _table_minimums()
     assert table == {d.tool: d.minimum for d in deps.DEPENDENCIES}
+
+
+def test_the_reviews_minimum_equals_the_conditional_table_and_the_pin() -> None:
+    section = _section(INTERFACE, "Dependencies").split("### Conditional minimums", 1)[1]
+    rows = re.findall(r"^\| ([a-z-]+) \|.*\| ([0-9.]+) \|$", section, re.M)
+    assert dict(rows) == {"forgectl": deps.FORGECTL_REVIEWS_MINIMUM}
+    assert schemas.pin("forgectl")["version"] == deps.FORGECTL_REVIEWS_MINIMUM
 
 
 def test_readme_minimum_versions_equal_deps_py() -> None:

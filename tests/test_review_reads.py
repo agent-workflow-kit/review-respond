@@ -21,14 +21,27 @@ def answer(fakes: Fakes, doc: dict[str, Any], **kwargs: Any) -> None:
     fakes.script("forgectl", "reviews", json=doc, schema=False, **kwargs)
 
 
+def latest_item() -> dict[str, Any]:
+    return {
+        "login": "reviewer-one",
+        "id": "acct-1",
+        "state": "approved",
+        "commit_sha": builders.HEAD_A,
+        "at": builders.TS,
+        "can_push": True,
+    }
+
+
 def good() -> dict[str, Any]:
-    return builders.forgectl_reviews(
+    doc = builders.forgectl_reviews(
         [
             builders.review("gh:r:PRR_a", "please fix", state="changes_requested"),
             builders.review("gh:r:PRR_b", "", state="approved", commit_sha=None),
             builders.review("gh:r:PRR_c", "hidden", minimized=True),
         ]
     )
+    doc["latest_by_reviewer"] = [latest_item()]
+    return doc
 
 
 def test_the_fake_answers_a_valid_reviews_document(gateway: Gateway, fakes: Fakes) -> None:
@@ -144,6 +157,19 @@ BAD_ANSWERS = {
     "another PR": setv(("pr",), "git.example.test/org/repo#8"),
     "head_sha is not a sha": setv(("head_sha",), "HEAD"),
     "duplicate review id": setv(("reviews", "1", "id"), "gh:r:PRR_a"),
+    "latest_by_reviewer is an object": setv(("latest_by_reviewer",), {}),
+    "review_decision is unknown": setv(("review_decision",), "maybe"),
+    "approvals is negative": setv(("approvals",), -1),
+    "approvals_at_head is a string": setv(("approvals_at_head",), "x"),
+    "latest item lacks can_push": drop("latest_by_reviewer", "0", "can_push"),
+    "latest item has an extra member": add("latest_by_reviewer", "0"),
+    "latest item is a string": setv(("latest_by_reviewer", "0"), "x"),
+    "latest item state is commented": setv(("latest_by_reviewer", "0", "state"), "commented"),
+    "latest item login is empty": setv(("latest_by_reviewer", "0", "login"), ""),
+    "latest item id is a number": setv(("latest_by_reviewer", "0", "id"), 5),
+    "latest item commit_sha is short": setv(("latest_by_reviewer", "0", "commit_sha"), "abc"),
+    "latest item at is not a time": setv(("latest_by_reviewer", "0", "at"), "yesterday"),
+    "latest item can_push is a string": setv(("latest_by_reviewer", "0", "can_push"), "yes"),
 }
 
 
@@ -187,3 +213,21 @@ def test_the_read_makes_one_reviews_call_and_no_comments_call(
     answer(fakes, good())
     read_pr_reviews(gateway, PR)
     assert [(c.tool, c.argv) for c in fakes.calls()] == [("forgectl", ["reviews", PR, "--json"])]
+
+
+def test_a_latest_item_with_null_members_is_accepted(gateway: Gateway, fakes: Fakes) -> None:
+    doc = good()
+    doc["latest_by_reviewer"] = [
+        {**latest_item(), "id": None, "commit_sha": None, "at": None, "can_push": None}
+    ]
+    answer(fakes, doc)
+    assert read_pr_reviews(gateway, PR).complete is True
+
+
+def test_a_large_reviews_answer_is_read_under_the_comments_cap(
+    gateway: Gateway, fakes: Fakes
+) -> None:
+    body = "x" * 60_000  # 150 of them are about 9 MB, past the 8 MiB cap of the small reads
+    doc = builders.forgectl_reviews([builders.review(f"gh:r:PRR_{i}", body) for i in range(150)])
+    answer(fakes, doc)
+    assert len(read_pr_reviews(gateway, PR).reviews) == 150

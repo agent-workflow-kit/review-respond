@@ -607,6 +607,9 @@ _REVIEWS_KEYS: Final = (
     "pr", "head_sha", "reviews", "latest_by_reviewer", "review_decision", "approvals",
     "approvals_at_head", "complete",
 )  # fmt: skip
+# defs.json#/$defs/latest_by_reviewer items: one per account, closed, every member required
+_LATEST_KEYS: Final = ("login", "id", "state", "commit_sha", "at", "can_push")
+_LATEST_STATES: Final = ("approved", "changes_requested", "dismissed")
 _REVIEW_KEYS: Final = (
     "id", "author", "state", "commit_sha", "submitted_at", "body", "minimized",
 )  # fmt: skip
@@ -636,13 +639,22 @@ class ReviewRead:
 def _parse_reviews(result: Result, pr: str) -> ReviewRead:
     """A `forgectl reviews` answer checked against its pinned schema: exactly its members at
     every level (a missing or extra one is `bad_output`), the PR that was asked, `gh:r:` ids
-    that are not repeated, a boolean `minimized` on every review."""
+    that are not repeated, a boolean `minimized` on every review. The `latest_by_reviewer` items
+    are checked member by member too; their content is not used (design D-34)."""
     doc = _exact(result.json, _REVIEWS_KEYS, "reviews")
     if _match(doc.get("pr"), _PR_RE, "pr") != pr:
         raise _Bad("the answer is for another PR")
     head_sha = _match(doc.get("head_sha"), _SHA_RE, "head_sha")
     complete = _bool(doc.get("complete"), "complete")
-    _array(doc.get("latest_by_reviewer"), "latest_by_reviewer", MAX_REVIEWS_PER_READ)
+    for latest in _array(doc.get("latest_by_reviewer"), "latest_by_reviewer", MAX_REVIEWS_PER_READ):
+        item = _exact(latest, _LATEST_KEYS, "latest_by_reviewer item")
+        _login(item.get("login"), "latest.login")
+        _opt_match(item.get("id"), _ACCOUNT_RE, "latest.id")
+        _enum(item.get("state"), _LATEST_STATES, "latest.state")
+        _opt_match(item.get("commit_sha"), _SHA_RE, "latest.commit_sha")
+        if item.get("at") is not None:
+            _ts(item.get("at"), "latest.at")
+        _opt_bool(item.get("can_push"), "latest.can_push")
     _enum(doc.get("review_decision"), _REVIEW_DECISIONS, "review_decision")
     _int(doc.get("approvals"), "approvals", minimum=0)
     _int(doc.get("approvals_at_head"), "approvals_at_head", minimum=0, nullable=True)
@@ -1394,6 +1406,8 @@ def read_pr_comments(gateway: Gateway, pr: str) -> CommentRead:
     )
 
 
+# TODO(#107): called from read_comments as the second read (D-34).
+# TODO(#109): called by confirm for the confirm-time read (D-39).
 def read_pr_reviews(gateway: Gateway, pr: str) -> ReviewRead:
     """``forgectl reviews`` of one PR, checked against its pinned schema (``lower_failed`` on any
     failure, ``bad_output`` for an answer with a missing or extra member). Reads only: a second

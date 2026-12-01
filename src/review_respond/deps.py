@@ -66,7 +66,9 @@ DEPENDENCIES: Final = (
 BY_TOOL: Final = {dep.tool: dep for dep in DEPENDENCIES}
 # The "Conditional minimums" table of docs/interface.md: forgectl's `reviews` reports `minimized`
 # from this release, needed only while review bodies are on for some repo (design D-36).
-# TODO(#107): `check` and `respond` call `require` with `reviews_on` once they read reviews.
+# TODO(#107): detect.py (`_require`) and job.py pass `reviews_on=review_bodies_on(config)` once
+# check/respond read reviews.
+# TODO(#109): confirm.py passes it when an open reply targets a review (D-39).
 FORGECTL_REVIEWS_MINIMUM: Final = "0.57.0"
 
 

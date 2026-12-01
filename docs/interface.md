@@ -936,7 +936,7 @@ at the start of every check pass and respond, for each repo (independent of any 
 
 `review_records_current` (an additive column of `prs`) is cleared at the start of each `read_comments` and set by any `complete: true` reviews read whose processing finished (including a PR with no reviews or unchanged ones). A review record is eligible-unhandled for due, `respond`, job selection and the prompt only while it is set, so after a failed or incomplete reviews read the PR's review records are excluded until the next complete read; the comment path is unaffected.
 
-The reviews read costs 1 more in the budget estimate (`2 + stored records / 100`). Its `complete: false` marks nothing deleted and is not a failure. `records_current` and `last_comments_read_at` follow the comment read alone. `latest_by_reviewer`, `review_decision` and the approval counts of the answer are not used.
+The reviews read costs 1 more in the budget estimate (`2 + stored records / 100`). Its `complete: false` marks nothing deleted and is not a failure. `records_current` and `last_comments_read_at` follow the comment read alone. `latest_by_reviewer`, `review_decision` and the approval counts of the answer are not used (they are still checked against the pinned schema, item by item).
 
 ### Review bodies: eligibility
 

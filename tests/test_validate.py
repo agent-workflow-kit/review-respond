@@ -781,6 +781,8 @@ def test_the_message_names_the_higher_minimum(
 def test_an_invalid_config_falls_back_to_the_base_minimum(
     world: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # TODO(#109): rewrite when REVIEW_BODIES_GATED is removed (the config then validates and the
+    # higher minimum applies); today the gate makes the config invalid.
     # the gate refuses `enabled: true` in the shipped default: the config check fails, and the
     # dependency check, with no usable config, holds forgectl to the base minimum only
     code, doc = forgectl_with(world, tmp_path, capsys, "0.55.2", ON_GLOBAL)
