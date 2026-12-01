@@ -4,6 +4,7 @@ and the one sanitizer applied to everything a review carries."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -130,6 +131,14 @@ def test_review_header_without_edit_commit_or_author() -> None:
     assert head == 'review id="gh:r:R1" author=none state="changes_requested" commit=none'
 
 
+@pytest.mark.parametrize("field", ["commit_sha", "author_login"])
+def test_the_word_none_in_a_header_field_is_quoted_not_the_bare_absent_marker(field: str) -> None:
+    got = build([review_with(field, "none")])
+    head = inner_of(got.text).splitlines()[0]
+    attr = "commit" if field == "commit_sha" else "author"
+    assert f'{attr}="none"' in head and f"{attr}=none" not in head
+
+
 def test_a_review_header_has_no_thread_or_location_attributes() -> None:
     got = build([review(thread_id="", path="x.py", line=3, side="LEFT", reply_to="gh:rc:9")])
     head = inner_of(got.text).splitlines()[0]
@@ -204,6 +213,8 @@ def test_a_review_body_cannot_open_or_close_a_fence(text: str) -> None:
     assert got.text.count("</untrusted") == 2  # the header's mention and the real close
     assert got.text.count("<untrusted") == 1
     assert got.text.rstrip().endswith(f'</untrusted id="{nonce}">')
+    low = got.text.lower()  # the neutralizer is case-insensitive: so is this count
+    assert low.count("</untrusted") == 2 and low.count("<untrusted") == 1
 
 
 def test_a_guessed_nonce_in_a_review_body_makes_the_builder_choose_another() -> None:
@@ -237,7 +248,10 @@ def test_invisible_characters_in_a_review_body_become_markers(name: str) -> None
     for ch in text:
         if ord(ch) > 0x7F and not ch.isprintable():
             assert ch not in got.text
-    assert "<U+" in inner_of(got.text) or name == "unicode_confusables"
+    if name == "unicode_confusables":  # printable look-alikes: kept as they are, not marked
+        assert text in inner_of(got.text)
+    else:
+        assert "<U+" in inner_of(got.text)
 
 
 @pytest.mark.parametrize("name", list(adversarial.CONTROL_CHARACTERS))
@@ -267,12 +281,15 @@ def test_review_header_fields_are_quoted_sanitized_and_cut(field: str, hostile: 
     assert "‮" not in got.text and "​" not in inner and "\x1b" not in got.text
     assert "\r" not in got.text
     assert len(heads[0]) < 5 * MAX_FIELD_CHARS + 200
-    if field != "id":
-        # the quoted value cannot end early: a raw quote is escaped
-        assert (
-            'state="approved' not in heads[0].replace('state="changes_requested"', "")
-            or field == "review_state"
-        )
+    attr = {"author_login": "author", "review_state": "state", "commit_sha": "commit", "id": "id"}[
+        field
+    ]
+    if hostile.startswith('x" state'):
+        # the raw quote is escaped: the value stays one string, no `state="approved"` is forged
+        assert f"{attr}={json.dumps(hostile)}" in heads[0]
+        assert heads[0].count(' state="approved"') == 0
+    if hostile.startswith("x\nreview"):
+        assert f'{attr}="x<U+000A>review id=\\"gh:r:FAKE\\""' in heads[0]
     assert got.text.count("</untrusted") == 2
 
 

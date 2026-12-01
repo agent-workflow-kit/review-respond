@@ -97,14 +97,38 @@ def test_the_job_delivers_a_review_body_in_the_prompt(
     assert f'review id="{R1}" author="reviewer-one" state="changes_requested" commit="' in text
     assert "| rework the API" in text
     assert json.loads(sc.sql("SELECT comment_ids FROM rounds")[0][0]) == [R1]
-    assert sc.sql("SELECT comment_ids FROM rounds") != []
+
+
+def test_an_edited_review_is_shown_as_edited_in_the_prompt(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sc = sc_with(world, capsys, [review()])
+    sc.sql("UPDATE comments SET edited = 1 WHERE comment_id = ?", R1)
+    reads(sc, [review()], [])
+    _, text = run_and_grab_prompt(sc)
+    assert text is not None
+    assert f'review id="{R1}" author="reviewer-one" edited=true state=' in text
+
+
+def test_a_review_edited_between_the_read_and_the_delivery_is_skipped(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import review_respond.job as job_mod
+
+    sc = sc_with(world, capsys, [review()])
+    reads(sc, [review()], [])
+    monkeypatch.setattr(job_mod, "body_digest", lambda body: "f" * 64)  # not the stored hash
+    assert sc.job() == 0
+    assert (sc.round()["state"], sc.round()["cancel_reason"]) == ("canceled", "nothing_to_respond")
+    assert sc.comment_states()[R1] == "unhandled"
+    assert sc.calls("agent-spawn") == []
 
 
 def test_a_review_only_pr_does_not_churn_rounds(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The round `check` or `respond` starts for a review-only PR is a real round: the job does not
-    cancel it `nothing_to_respond` (the 7.3 seam, TODO(#108))."""
+    cancel it `nothing_to_respond` (the 7.3 seam, closed by #108)."""
     sc = sc_with(world, capsys, [review()])
     reads(sc, [review()], [])
     run_and_grab_prompt(sc)

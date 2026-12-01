@@ -367,7 +367,7 @@ def test_a_job_does_not_select_a_review_record_its_own_read_no_longer_returns(
     script_reviews(world)  # the review was deleted since: a complete read without it
     assert sc.job() == 0
     assert sc.round()["cancel_reason"] == "nothing_to_respond"
-    assert sc.comment_states()[R1] != "delivered"
+    assert sc.comment_states()[R1] == "deleted"
 
 
 @pytest.mark.fakes_may_remain
