@@ -9,11 +9,12 @@ from typing import Any
 import pytest
 
 from review_respond import confirmreply
+from review_respond.confirmlive import ReplyReads
 from review_respond.detect import CommentRead, ReadComment
 from review_respond.pending import ReplyRow
 from review_respond.prompt import PromptComment, _render_comment  # pyright: ignore[reportPrivateUsage]
 
-RID = "gh:r:R1"
+RID = "gh:ic:G1"  # a general comment: no thread (a review is judged by the reviews read)
 
 
 def reply(thread_id: str | None) -> ReplyRow:
@@ -43,7 +44,7 @@ def test_judge_never_skips_a_reply_without_a_thread_as_thread_resolved(
     from review_respond.handled import body_digest
 
     verdict, _ = confirmreply._judge(  # pyright: ignore[reportPrivateUsage]
-        reply(thread_id), read, {"": True}, {RID: body_digest("body")}
+        reply(thread_id), ReplyReads(comments=read), {"": True}, {RID: body_digest("body")}
     )
     assert verdict == "post"
 
@@ -51,7 +52,10 @@ def test_judge_never_skips_a_reply_without_a_thread_as_thread_resolved(
 def test_judge_skips_a_reply_whose_real_thread_is_resolved() -> None:
     read = CommentRead("p", "h", True, (comment("c1", "t1", resolved=True),))
     verdict, why = confirmreply._judge(  # pyright: ignore[reportPrivateUsage]
-        ReplyRow("c1", "t1", "0" * 64, "k", "pending", None, None), read, {"t1": True}, {}
+        ReplyRow("c1", "t1", "0" * 64, "k", "pending", None, None),
+        ReplyReads(comments=read),
+        {"t1": True},
+        {},
     )
     assert (verdict, why) == ("skip", "thread_resolved")
 
@@ -61,7 +65,7 @@ def test_loop_does_not_map_an_empty_thread_id_to_a_resolved_thread(
 ) -> None:
     seen: list[dict[str, bool]] = []
 
-    def capture(r: ReplyRow, read: CommentRead, resolved: dict[str, bool], delivered: Any) -> Any:
+    def capture(r: ReplyRow, reads: ReplyReads, resolved: dict[str, bool], delivered: Any) -> Any:
         seen.append(dict(resolved))
         return "wait", None
 
@@ -72,5 +76,5 @@ def test_loop_does_not_map_an_empty_thread_id_to_a_resolved_thread(
     read = CommentRead(
         "p", "h", True, (comment(RID, "", resolved=True), comment("c1", "t1", resolved=True))
     )
-    waited = confirmreply._loop(rc, record, ("text",), read)  # type: ignore[arg-type]  # pyright: ignore
+    waited = confirmreply._loop(rc, record, ("text",), ReplyReads(comments=read))  # type: ignore[arg-type]  # pyright: ignore
     assert seen == [{"t1": True}] and waited == {RID}
