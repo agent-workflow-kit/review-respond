@@ -1,7 +1,6 @@
 """Review bodies, child 7.3 (#107): detection (the second read), eligibility, the handled set, the
 per-repo watermark, the off-switch and the exclusions (docs/interface.md: Review bodies: detection,
-eligibility, handled set; design D-32 to D-37, D-40). The release gate is opened by the test-only
-fixture."""
+eligibility, handled set; design D-32 to D-37, D-40)."""
 
 from __future__ import annotations
 
@@ -34,11 +33,6 @@ from tests.test_detect import ACCOUNTS, insert_pr
 BEFORE = "2026-01-01T11:00:00Z"  # before the fake clock's start (the watermark)
 AFTER = "2026-01-01T13:00:00Z"
 ALICE = {"login": "alice", "id": "acct-alice", "is_bot": False}
-
-
-@pytest.fixture(autouse=True)
-def _released(review_bodies_released: None) -> None:
-    """Every test of this file runs with the source released (the 7.1 gate's test override)."""
 
 
 @pytest.fixture

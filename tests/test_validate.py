@@ -753,7 +753,6 @@ def test_the_higher_minimum_applies_when_review_bodies_are_on_for_some_repo(
     world: World,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    review_bodies_released: None,
     text: str,
 ) -> None:
     code, doc = forgectl_with(world, tmp_path, capsys, "0.56.9", text)
@@ -769,7 +768,6 @@ def test_the_message_names_the_higher_minimum(
     world: World,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    review_bodies_released: None,
 ) -> None:
     stub_version(world, "forgectl", "forgectl 0.55.2")
     path = config(tmp_path, ON_GLOBAL)
@@ -781,14 +779,22 @@ def test_the_message_names_the_higher_minimum(
 def test_an_invalid_config_falls_back_to_the_base_minimum(
     world: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # TODO(#109): rewrite when REVIEW_BODIES_GATED is removed (the config then validates and the
-    # higher minimum applies); today the gate makes the config invalid.
-    # the gate refuses `enabled: true` in the shipped default: the config check fails, and the
-    # dependency check, with no usable config, holds forgectl to the base minimum only
-    code, doc = forgectl_with(world, tmp_path, capsys, "0.55.2", ON_GLOBAL)
+    # a config that does not validate gives the dependency check no usable config, so forgectl is
+    # held to the base minimum only (the source key is valid now: an unknown key makes it invalid)
+    code, doc = forgectl_with(
+        world, tmp_path, capsys, "0.55.2", ON_GLOBAL + "no_such_key: 1\n"
+    )
     assert check_of(doc, "config")["code"] == "config_invalid"
     assert check_of(doc, "dependencies")["ok"] is True
     assert dep_of(doc, "forgectl")["minimum"] == "0.55.2"
+
+
+def test_a_valid_config_with_the_source_on_holds_forgectl_to_the_higher_minimum(
+    world: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, doc = forgectl_with(world, tmp_path, capsys, "0.55.2", ON_GLOBAL)
+    assert check_of(doc, "config")["ok"] is True
+    assert code == 12 and dep_of(doc, "forgectl")["minimum"] == "0.57.0"
 
 
 def test_require_holds_forgectl_to_the_higher_minimum_only_when_asked(

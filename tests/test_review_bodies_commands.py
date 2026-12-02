@@ -43,11 +43,6 @@ R1 = "gh:r:R1"
 R2 = "gh:r:R2"
 
 
-@pytest.fixture(autouse=True)
-def _released(review_bodies_released: None) -> None:
-    """Every test of this file runs with the source released (the 7.1 gate's test override)."""
-
-
 def cfg(world: World, *, on: bool = True, **extra: Any) -> Path:
     return write_config(world, review_bodies={"enabled": on}, **extra)
 

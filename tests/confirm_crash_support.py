@@ -16,12 +16,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from review_respond.artifact import Reply
+from review_respond.handled import body_digest
 from review_respond.pending import Record, get_record
 from tests.harness import builders
 from tests.harness.agents import original, show_doc
 from tests.harness.plugin import World
 from tests.hgit_support import plain_git
-from tests.test_check import AGENT, PR7
+from tests.test_check import AGENT, PR7, sql
 from tests.test_confirm import REPO_ID, deliver, key_of, reply_doc
 from tests.test_confirm_diff import make_rig
 from tests.test_record_commands import C2
@@ -74,6 +76,9 @@ class Crashing:
     resolved: set[str] = field(default_factory=set)
     compare: dict[tuple[str, str], str] = field(default_factory=dict)
     resolving: bool = False  # ``resolve_after_confirm``: ``pr-comment resolve`` is scripted
+    # review bodies the forge shows (id -> body); empty: ``forgectl reviews`` is not scripted
+    reviews: dict[str, str] = field(default_factory=dict)
+    reviews_deleted: set[str] = field(default_factory=set)
 
     # -- the world the next run sees ------------------------------------------------------------
 
@@ -126,6 +131,22 @@ class Crashing:
                 "pr-comment", "reply", json=reply_doc(cid, key_of(self.rid, cid)),
                 match={"positionals": {"pr": PR7}, "flags": {"--to": cid}}, times=None,
             )  # fmt: skip
+        if self.reviews:
+            shown = [
+                builders.review(rid_, body, state="commented")
+                for rid_, body in self.reviews.items()
+                if rid_ not in self.reviews_deleted
+            ]
+            fakes.script(
+                "forgectl", "reviews", json=builders.forgectl_reviews(shown, pr=PR7, head_sha=head),
+                match={"positionals": {"pr": PR7}}, times=None,
+            )  # fmt: skip
+            for rid_ in self.reviews:  # a reply to a review body is a general comment
+                fakes.script(
+                    "pr-comment", "reply",
+                    json=reply_doc(rid_, key_of(self.rid, rid_), threaded=False),
+                    match={"positionals": {"pr": PR7}, "flags": {"--to": rid_}}, times=None,
+                )  # fmt: skip
 
     # -- processes ------------------------------------------------------------------------------
 
@@ -271,8 +292,37 @@ def _resolved(threads: list[str]) -> dict[str, Any]:
     }  # fmt: skip
 
 
-def build(world: World, gateway: Any, seeded: Harness, config: Path) -> Crashing:
+def seed_review(
+    world: World, review_id: str, body: str, *, state: str = "commented", pr: str = PR7
+) -> None:
+    """A delivered review body: a ``kind: review`` comment row (``thread_id`` is the empty string,
+    as the handled set stores it) whose delivered and handled hashes are those of ``body``."""
+    digest = body_digest(body)
+    sql(
+        world,
+        "INSERT INTO comments (pr, comment_id, thread_id, author_id, author_login, created_at,"
+        " host_updated_at, body_sha256, body_file, body_bytes, first_seen_at, body_seen_at, state,"
+        " handled_sha256, delivered_sha256, eligible, thread_resolved, kind, review_state)"
+        " VALUES (?, ?, '', 'a', 'reviewer-one', '2999-01-01T00:00:00Z', '2999-01-01T00:00:00Z',"
+        " ?, NULL, 1, 1, 1, 'handled', ?, ?, 1, 0, 'review', ?)",
+        pr, review_id, digest, digest, digest, state,
+    )  # fmt: skip
+
+
+def build(
+    world: World, gateway: Any, seeded: Harness, config: Path,
+    *, review: tuple[str, str] | None = None,
+) -> Crashing:
+    """``review=(id, body)``: the record's second reply targets that review body (instead of C2)
+    and the forge shows it."""
     bare, s0 = make_bare(world)
-    rig = make_rig(world, gateway, seeded, head_sha=s0)
+    replies: tuple[Reply, ...] = (Reply(C1, "Reply one."), Reply(C2, "Reply two."))
+    if review is not None:
+        seed_review(world, *review)
+        replies = (Reply(C1, "Reply one."), Reply(review[0], "Reply two."))
+    rig = make_rig(world, gateway, seeded, head_sha=s0, replies=replies)
     deliver(world, BODIES)
-    return Crashing(world, seeded, rig.rid, bare, s0, config, rig.root, rig.record.round)
+    crashing = Crashing(world, seeded, rig.rid, bare, s0, config, rig.root, rig.record.round)
+    if review is not None:
+        crashing.reviews = {review[0]: review[1]}
+    return crashing

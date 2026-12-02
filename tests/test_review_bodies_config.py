@@ -29,32 +29,27 @@ STATES = ("approved", "changes_requested", "commented", "dismissed")
 DEFAULT_STATES = ["changes_requested", "commented"]
 
 
-@pytest.fixture
-def released(review_bodies_released: None) -> None:
-    """The 7.3 to 7.5 tests use this fixture too: it opens the release gate for one test."""
+# ---- the source is released (7.5): enabled true is valid -------------------------------------
 
 
-# ---- the release gate -----------------------------------------------------------------------
+def test_there_is_no_release_gate_left() -> None:
+    assert not hasattr(config_mod, "REVIEW_BODIES_GATED")
+    assert not hasattr(config_mod, "_gate")
 
 
-def test_the_shipped_default_is_gated() -> None:
-    assert config_mod.REVIEW_BODIES_GATED is True
+def test_global_enabled_true_is_accepted(tmp_path: Path) -> None:
+    cfg = load(tmp_path, "review_bodies:\n  enabled: true\n")
+    assert cfg.review_bodies.enabled is True
+    assert cfg.repo_settings(REPO).review_bodies_enabled is True
 
 
-def test_global_enabled_true_is_refused_by_the_shipped_default(tmp_path: Path) -> None:
-    message = fails(tmp_path, "review_bodies:\n  enabled: true\n", "review_bodies.enabled")
-    assert "not released" in message
+def test_repo_enabled_true_is_accepted_for_that_repo_only(tmp_path: Path) -> None:
+    cfg = load(tmp_path, f"repos:\n  {REPO}:\n    review_bodies:\n      enabled: true\n")
+    assert cfg.repo_settings(REPO).review_bodies_enabled is True
+    assert cfg.repo_settings("git.example.test/other/repo").review_bodies_enabled is False
 
 
-def test_repo_enabled_true_is_refused_by_the_shipped_default(tmp_path: Path) -> None:
-    fails(
-        tmp_path,
-        f"repos:\n  {REPO}:\n    review_bodies:\n      enabled: true\n",
-        f"repos.{REPO}.review_bodies.enabled",
-    )
-
-
-def test_enabled_false_and_states_are_accepted_by_the_shipped_default(tmp_path: Path) -> None:
+def test_enabled_false_and_states_are_accepted(tmp_path: Path) -> None:
     cfg = load(
         tmp_path,
         "review_bodies:\n  enabled: false\n  states: [approved]\n"
@@ -63,45 +58,31 @@ def test_enabled_false_and_states_are_accepted_by_the_shipped_default(tmp_path: 
     assert cfg.repo_settings(REPO).review_bodies_enabled is False
 
 
-def test_a_later_file_cannot_launder_enabled_true(tmp_path: Path) -> None:
-    # each file is validated alone, so a base file with true is refused even when a drop-in
-    # turns it off again (the conservative reading, and the error names the file)
+def test_a_drop_in_overrides_the_base_file_like_any_other_key(tmp_path: Path) -> None:
     base = conf(tmp_path, "review_bodies:\n  enabled: true\n")
     drop = tmp_path / "cfg" / "config.d" / "10.yaml"
     drop.parent.mkdir()
     drop.parent.chmod(0o700)
     drop.write_text("review_bodies:\n  enabled: false\n")
     drop.chmod(0o600)
-    with pytest.raises(ConfigError) as exc:
-        load_config(base, {})
-    assert "config.yaml" in str(exc.value) and "review_bodies.enabled" in str(exc.value)
+    assert load_config(base, {}).config.review_bodies.enabled is False
 
 
-def test_the_gate_error_is_config_invalid_exit_2(
+def test_enabled_true_loads_through_the_cli_without_config_invalid(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = conf(tmp_path, "review_bodies:\n  enabled: true\n")
     code, out, _ = run(capsys, "pending", "--json", "--config", str(path))
-    body = json.loads(out)
-    assert code == 2 and body["error"]["code"] == "config_invalid"
-    assert "review_bodies.enabled" in body["error"]["message"]
+    assert code == 0 and "error" not in json.loads(out)
 
 
-def test_validate_reports_the_gate_as_a_failed_config_check(
+def test_validate_passes_the_config_check_with_the_source_on(
     world: World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     script_kinds(world.fakes)
     path = conf(tmp_path, f"repos:\n  {REPO}:\n    review_bodies:\n      enabled: true\n")
-    code, out, _ = run(capsys, "validate", "--json", "--config", str(path))
-    doc = json.loads(out)
-    assert code == 12 and "error" not in doc
-    assert {"name": "config", "ok": False, "code": "config_invalid"} in doc["checks"]
-
-
-def test_the_test_override_opens_the_gate(tmp_path: Path, released: None) -> None:
-    cfg = load(tmp_path, f"repos:\n  {REPO}:\n    review_bodies:\n      enabled: true\n")
-    assert cfg.repo_settings(REPO).review_bodies_enabled is True
-    assert cfg.repo_settings("git.example.test/other/repo").review_bodies_enabled is False
+    _, out, _ = run(capsys, "validate", "--json", "--config", str(path))
+    assert {"name": "config", "ok": True} in json.loads(out)["checks"]
 
 
 # ---- keys, defaults and per-key resolution (D-31) -------------------------------------------
@@ -135,7 +116,6 @@ def test_defaults() -> None:
 )
 def test_per_key_resolution(
     tmp_path: Path,
-    released: None,
     global_block: str,
     repo_block: str,
     enabled: bool,
@@ -153,7 +133,7 @@ def test_per_key_resolution(
     assert list(settings.review_bodies_states) == states
 
 
-def test_a_repo_without_an_entry_uses_the_global_keys(tmp_path: Path, released: None) -> None:
+def test_a_repo_without_an_entry_uses_the_global_keys(tmp_path: Path) -> None:
     cfg = load(tmp_path, "review_bodies:\n  enabled: true\n  states: [approved]\n")
     settings = cfg.repo_settings("git.example.test/no/entry")
     assert (settings.review_bodies_enabled, settings.review_bodies_states) == (True, ("approved",))
@@ -234,7 +214,7 @@ def test_the_environment_variables_are_ignored_with_env_ignored(tmp_path: Path) 
     assert "config file only" in messages
 
 
-def test_the_environment_cannot_open_the_gate_or_the_source(tmp_path: Path, released: None) -> None:
+def test_the_environment_cannot_open_the_gate_or_the_source(tmp_path: Path) -> None:
     loaded = load_config(conf(tmp_path, ""), {"REVIEW_RESPOND_REVIEW_BODIES__ENABLED": "true"})
     assert loaded.config.repo_settings(REPO).review_bodies_enabled is False
 

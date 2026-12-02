@@ -29,11 +29,6 @@ from tests.test_review_bodies_commands import LATER, R1, review
 HEAD = "a" * 40
 
 
-@pytest.fixture(autouse=True)
-def _released(review_bodies_released: None) -> None:
-    """Every test of this file runs with the source released (the 7.1 gate's test override)."""
-
-
 def inline(cid: str = "gh:rc:c1", body: str = "Please rename this.", rid: str | None = R1):
     c = builders.comment(cid, body, created_at=LATER)
     c["review_id"] = rid
