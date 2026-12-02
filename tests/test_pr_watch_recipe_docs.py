@@ -8,6 +8,7 @@ are marked as not run."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -16,7 +17,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from review_respond import cli
+from review_respond import cli, prref
+from review_respond.errors import CliError
 
 ROOT = Path(__file__).resolve().parent.parent
 RECIPE = ROOT / "docs" / "pr-watch-recipe.md"
@@ -36,7 +38,9 @@ PR_WATCH_HOOKS = frozenset(
     ).split()
 )
 WRAPPER_RR = "/absolute/path/to/review-respond"
+WRAPPER_JQ = "/absolute/path/to/jq"
 WRAPPER_PATH = "/directories/from/your/cron/block"
+ENV_LINE = "# . '/path/from/cron.env_file'"
 
 
 def _text() -> str:
@@ -111,13 +115,31 @@ def test_the_hook_yaml_is_well_formed_and_uses_only_pr_watch_hook_names() -> Non
                 assert "\n" not in entry["cmd"]
                 assert isinstance(entry["timeout"], int) and 1 <= entry["timeout"] <= 600
                 assert isinstance(entry["async"], bool)
-    # events that carry new comment text, and the ones that end or move a PR
-    assert {"on-comment", "on-review_comment", "on-closed", "on-merged"} <= used
+    assert used == {
+        "on-comment",
+        "on-review_comment",
+        "on-review",
+        "on-pushed",
+        "on-reopened",
+        "on-closed",
+        "on-merged",
+    }
+    cmds = {e["cmd"] for b in blocks for es in yaml.safe_load(b)["hooks"].values() for e in es}
+    assert len(cmds) == 1, "every hook runs the same script"
+    (cmd,) = cmds
+    assert re.fullmatch(r"/[^\s{}$`'\"]+", cmd), "a static absolute path: no words, no templates"
     # CI is not an input of `check`, so the recipe does not wire it
     assert "on-ci" not in used
 
 
-def _run_wrapper(tmp_path: Path, stdin: bytes) -> tuple[int, list[list[str]]]:
+def _run_wrapper(
+    tmp_path: Path,
+    stdin: bytes,
+    *,
+    jq: str | None = None,
+    env_file: str | None = None,
+    env_file_path: Path | None = None,
+) -> tuple[int, list[list[str]]]:
     assert JQ is not None and SH is not None
     raw = tmp_path / "argv.raw"
     stub = tmp_path / "review-respond"
@@ -130,8 +152,15 @@ def _run_wrapper(tmp_path: Path, stdin: bytes) -> tuple[int, list[list[str]]]:
     script = (
         _wrapper()
         .replace(WRAPPER_RR, str(stub))
+        .replace(WRAPPER_JQ, jq if jq is not None else JQ)
         .replace(WRAPPER_PATH, f"{Path(JQ).parent}:/usr/bin:/bin")
     )
+    if env_file is not None:
+        envf = env_file_path or tmp_path / "cron.env"
+        if env_file_path is None:
+            envf.write_text(env_file)
+        assert ENV_LINE in script
+        script = script.replace(ENV_LINE, f". '{envf}'")
     path = tmp_path / "wake"
     path.write_text(script)
     path.chmod(0o755)
@@ -152,7 +181,15 @@ def _run_wrapper(tmp_path: Path, stdin: bytes) -> tuple[int, list[list[str]]]:
     return proc.returncode, calls
 
 
-needs_tools = pytest.mark.skipif(JQ is None or SH is None, reason="needs jq and sh")
+@pytest.fixture
+def tools() -> None:
+    if JQ is None or SH is None:
+        if os.environ.get("CI"):
+            pytest.fail("jq and sh are required in CI: the wake script tests must not skip")
+        pytest.skip("needs jq and sh")
+
+
+needs_tools = pytest.mark.usefixtures("tools")
 
 
 def _event(pr: object) -> bytes:
@@ -203,3 +240,144 @@ def test_the_wake_script_never_runs_check_for_a_hostile_payload(
     assert code == 0
     assert calls == []
     assert not (tmp_path / "pwned").exists()
+
+
+@needs_tools
+def test_the_wake_script_uses_only_the_first_of_several_documents_and_tolerates_framing(
+    tmp_path: Path,
+) -> None:
+    one = _event("github.com/o/r#7")
+    two = _event("github.com/o/r#8")
+    cases = {
+        "two-docs": (one + two, []),
+        "valid-then-null": (one + b"null", [["check", "--quiet", "--pr", "github.com/o/r#7"]]),
+        "newline": (one + b"\n", [["check", "--quiet", "--pr", "github.com/o/r#7"]]),
+        "bom": (b"\xef\xbb\xbf" + one, [["check", "--quiet", "--pr", "github.com/o/r#7"]]),
+        "duplicate-key": (
+            b'{"pr": "-x#1", "pr": "github.com/o/r#7"}',
+            [["check", "--quiet", "--pr", "github.com/o/r#7"]],
+        ),
+    }
+    for name, (stdin, expected) in cases.items():
+        sub = tmp_path / name
+        sub.mkdir()
+        code, calls = _run_wrapper(sub, stdin)
+        assert (code, calls) == (0, expected), name
+
+
+@needs_tools
+def test_the_wake_script_drops_nul_bytes_and_never_runs_what_follows(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    code, calls = _run_wrapper(tmp_path / "a", b'{"pr": "github.com/o/r\\u0000#7"}')
+    assert code == 0
+    assert calls == [["check", "--quiet", "--pr", "github.com/o/r#7"]]
+    (tmp_path / "b").mkdir()
+    code, calls = _run_wrapper(tmp_path / "b", b'{"pr": "github.com/o/r#7\\u0000;touch pwned"}')
+    assert code == 0
+    assert calls == []
+    assert not (tmp_path / "b" / "pwned").exists()
+
+
+@needs_tools
+def test_the_wake_script_refuses_an_oversized_reference_before_exec(tmp_path: Path) -> None:
+    (tmp_path / "ok").mkdir()
+    ok = "github.com/o/r#" + "1" * (2048 - len("github.com/o/r#"))
+    code, calls = _run_wrapper(tmp_path / "ok", _event(ok))
+    assert (code, len(calls)) == (0, 1)
+    (tmp_path / "big").mkdir()
+    code, calls = _run_wrapper(tmp_path / "big", _event("github.com/o/r#" + "1" * 1_000_000))
+    assert (code, calls) == (0, [])
+
+
+@needs_tools
+def test_the_wake_script_exits_127_when_jq_is_missing_or_not_executable(tmp_path: Path) -> None:
+    (tmp_path / "missing").mkdir()
+    code, calls = _run_wrapper(
+        tmp_path / "missing", _event("github.com/o/r#7"), jq=str(tmp_path / "no-jq")
+    )
+    assert (code, calls) == (127, [])
+    (tmp_path / "plain").mkdir()
+    plain = tmp_path / "plain" / "jq"
+    plain.write_text("#!/bin/sh\nexit 0\n")
+    plain.chmod(0o644)
+    code, calls = _run_wrapper(tmp_path / "plain", _event("github.com/o/r#7"), jq=str(plain))
+    assert (code, calls) == (127, [])
+
+
+@needs_tools
+def test_a_missing_env_file_fails_loud_and_runs_no_check(tmp_path: Path) -> None:
+    code, calls = _run_wrapper(
+        tmp_path,
+        _event("github.com/o/r#7"),
+        env_file="",
+        env_file_path=tmp_path / "does-not-exist",
+    )
+    assert code != 0
+    assert calls == []
+
+
+@needs_tools
+def test_the_env_file_cannot_change_which_binary_runs_and_is_read_before_set_eu(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "a").mkdir()
+    code, calls = _run_wrapper(
+        tmp_path / "a",
+        _event("github.com/o/r#7"),
+        env_file="RR=/bin/false\nJQ=/bin/false\nPATH=/nonexistent\n",
+    )
+    assert code == 0
+    assert calls == [["check", "--quiet", "--pr", "github.com/o/r#7"]]
+    (tmp_path / "b").mkdir()
+    code, calls = _run_wrapper(
+        tmp_path / "b",
+        _event("github.com/o/r#7"),
+        env_file='echo "$NOT_SET_ANYWHERE" > /dev/null\nfalse\n',
+    )
+    assert code == 0
+    assert calls == [["check", "--quiet", "--pr", "github.com/o/r#7"]]
+
+
+def test_the_script_sources_the_env_file_first_then_sets_its_own_values() -> None:
+    script = _wrapper()
+    order = [script.index(m) for m in (ENV_LINE, "\nset -eu\n", "RR='", "JQ='", "PATH='")]
+    assert order == sorted(order)
+    assert [m.strip() for m in re.findall(r"^\s*export\b.*$", script, re.M)] == ["export PATH"]
+    assert '[ -x "$JQ" ] || exit 127' in script
+    assert "2>/dev/null" in script and '"$JQ" -er' in script
+    assert '[ "${#pr}" -le 2048 ] || exit 0' in script
+
+
+@needs_tools
+@pytest.mark.parametrize(
+    "ref",
+    [".x/o#1", "github.com/../r#7", "#", "/", "#07", "github.com/o/r#" + "1" * 11],
+)
+def test_references_that_pass_the_filter_are_rejected_by_the_real_parser(
+    tmp_path: Path, ref: str
+) -> None:
+    code, calls = _run_wrapper(tmp_path, _event(ref))
+    assert code == 0
+    assert calls == [["check", "--quiet", "--pr", ref]]
+    with pytest.raises(CliError):
+        prref.parse_pr(ref)
+
+
+def test_the_results_row_still_says_not_run_with_the_status() -> None:
+    text = _text()
+    assert "live (not run)" in text
+    assert re.search(r"^\| W-1 to W-5 \| not run \|", text, re.M)
+
+
+def test_the_recipe_states_the_script_and_scope_rules() -> None:
+    text = _text()
+    for needle in (
+        "`jq`",
+        "exit 127",
+        "not group-writable",
+        "respond_to_own_comments_prefix",
+        "exempt from",
+    ):
+        assert needle in text, needle
+    assert "same host scope as" not in text
+    assert "so there is no loop" not in text
