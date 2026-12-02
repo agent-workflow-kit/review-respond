@@ -68,10 +68,13 @@ def arm_review(
     with_comment: bool = False,
     body: str = RBODY,
     state: str = "commented",
+    comment_first: bool = False,
 ) -> str:
     """A pending record without a diff whose replies target the review (and C1 when asked)."""
     seed_review(world, R1, body, state=state)
     replies = (Reply(R1, "Reworked."),) + ((Reply(C1, "Renamed."),) if with_comment else ())
+    if comment_first:
+        replies = tuple(reversed(replies))
     rid = arm(world, h, diff=False, replies=replies)
     deliver(world)
     return rid
@@ -181,6 +184,40 @@ def test_a_review_with_no_delivered_hash_is_treated_as_edited(
     assert fc(world, "pr-comment") == []
 
 
+def test_a_minimized_review_is_skipped_as_comment_deleted(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm_review(world, seeded)
+    script_pr(world)
+    script_reviews(world, review(minimized=True))
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 0, doc
+    assert statuses(seeded, rid) == [("skipped", "comment_deleted", None)]
+    assert fc(world, "pr-comment") == []
+
+
+def test_a_minimized_and_edited_review_is_comment_deleted_not_edited(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm_review(world, seeded)
+    script_pr(world)
+    script_reviews(world, review(body=RBODY + " Also this.", minimized=True))
+    assert confirm(capsys, rid, config, *HUMAN)[0] == 0
+    assert statuses(seeded, rid) == [("skipped", "comment_deleted", None)]
+    assert fc(world, "pr-comment") == []
+
+
+def test_a_minimized_review_in_an_incomplete_read_is_judged_from_the_found_review(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm_review(world, seeded)
+    script_pr(world)
+    script_reviews(world, review(minimized=True), complete=False)
+    assert confirm(capsys, rid, config, *HUMAN)[0] == 0
+    assert statuses(seeded, rid) == [("skipped", "comment_deleted", None)]
+    assert fc(world, "pr-comment") == []
+
+
 def test_a_review_absent_from_an_incomplete_read_stays_pending(
     world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
 ) -> None:
@@ -190,6 +227,7 @@ def test_a_review_absent_from_an_incomplete_read_stays_pending(
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 12 and doc["error"]["code"] == "lower_failed"
     assert doc["error"]["lower_error"]["code"] == "incomplete_read"
+    assert "reviews read" in doc["error"]["message"] and "comments" not in doc["error"]["message"]
     assert fc(world, "pr-comment") == []
     assert statuses(seeded, rid) == [("pending", None, None)] and rec(seeded, rid).state == "pushed"
 
@@ -255,7 +293,7 @@ def test_a_malformed_reviews_read_is_bad_output_and_posts_nothing(
 def test_a_mixed_record_makes_both_reads_before_the_first_post(
     world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
 ) -> None:
-    rid = arm_review(world, seeded, with_comment=True)
+    rid = arm_review(world, seeded, with_comment=True, comment_first=True)
     script_pr(world)
     script_comments(world)
     script_reviews(world, review())
@@ -281,6 +319,24 @@ def test_a_failed_reviews_read_posts_the_comment_reply_too_not_at_all(
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 12 and fc(world, "pr-comment") == []
     assert [s[0] for s in statuses(seeded, rid)] == ["pending", "pending"]
+
+
+def test_a_failed_reviews_read_posts_nothing_when_the_comment_reply_comes_first(
+    world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
+) -> None:
+    rid = arm_review(world, seeded, with_comment=True, comment_first=True)
+    assert [r.comment_id for r in rec(seeded, rid).replies] == [C1, R1]
+    script_pr(world)
+    script_comments(world)
+    world.fakes.script(
+        "forgectl", "reviews", json={"error": {"code": "network_error", "message": "x"}},
+        exit=12, match={"positionals": {"pr": PR7}},
+    )  # fmt: skip
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 12 and doc["error"]["code"] == "lower_failed"
+    assert fc(world, "pr-comment") == []
+    assert [s[0] for s in statuses(seeded, rid)] == ["pending", "pending"]
+    assert rec(seeded, rid).state == "pending"
 
 
 def test_a_record_with_only_comment_replies_makes_no_reviews_read(
@@ -372,6 +428,20 @@ def test_resolve_after_confirm_leaves_review_replies_alone(
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 0 and doc["threads_resolved"] == 0
     assert calls(world, "resolve", "pr-comment") == 0 and calls(world, "comments") == 0
+
+
+def test_resolve_after_confirm_with_a_planted_thread_on_a_review_reply_reads_and_resolves_nothing(
+    world: World, capsys: pytest.CaptureFixture[str], seeded: Harness
+) -> None:
+    config = write_config(world, resolve_after_confirm=True)
+    rid = arm_review(world, seeded)
+    sql(world, "UPDATE record_replies SET thread_id = 'gh:rt:t1' WHERE record = ?", rid)
+    script_pr(world)
+    script_reviews(world, review())
+    script_reply(world, rid, R1, threaded=False)
+    code, doc, _ = confirm(capsys, rid, config, *HUMAN)
+    assert code == 0 and doc["threads_resolved"] == 0, doc
+    assert calls(world, "comments") == 0 and calls(world, "resolve", "pr-comment") == 0
 
 
 def test_resolve_after_confirm_resolves_only_the_comment_threads_of_a_mixed_record(

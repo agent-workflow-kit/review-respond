@@ -375,7 +375,7 @@
         "enabled": {
           "type": "boolean",
           "default": false,
-          "description": "Read review bodies as comments (1.x). Config file only. Refused (config_invalid) until the source is released."
+          "description": "Read review bodies as comments (1.x). Config file only."
         },
         "states": {
           "$ref": "#/$defs/review_states",

@@ -1,6 +1,5 @@
 """Review bodies in the job (1.x, child 7.4 of #46): selection, the prompt file and the consistency
-of job, `respond` and the due rule (docs/interface.md: Review bodies: prompt; design D-34, D-38).
-The release gate is opened by the test-only fixture."""
+of job, `respond` and the due rule (docs/interface.md: Review bodies: prompt; design D-34, D-38)."""
 
 # ruff: noqa: F811
 from __future__ import annotations

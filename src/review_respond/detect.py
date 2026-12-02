@@ -1330,7 +1330,7 @@ class Detection:
         only when `whoami` was asked in this command (no configured account id for the host, or
         no `hosts_to_check`); otherwise the read is made, as before."""
         if self._backend(pr.host) == "gitlab":
-            return ReviewRead(pr.pr, head_sha, True, ())
+            return ReviewRead(pr=pr.pr, head_sha=head_sha, complete=True, reviews=())
         try:
             return read_pr_reviews(self.gateway, pr.pr)
         except CliError as error:

@@ -1,4 +1,4 @@
-"""Review bodies, child 7.1 (#105): config keys, the release gate, the additive migration and the
+"""Review bodies, child 7.1 (#105): config keys, the additive migration and the
 two additive output members (design D-31 to D-34, D-40; interface "Review bodies (1.x)")."""
 
 from __future__ import annotations

@@ -172,7 +172,7 @@ def _judge(
     """The interface's skip rule, in its order: ``("skip", reason)``, ``("wait", None)`` (the read
     was incomplete) or ``("post", comment)``. A review id is judged by the reviews read alone:
     it has no thread, so ``thread_resolved`` never applies, and its state (a dismissal) never
-    skips (design D-37, D-39)."""
+    skips (design D-37, D-39); a minimized review is hidden, so it is ``comment_deleted``."""
     if targets_review(reply.comment_id):
         return _judge_review(reply, reads.reviews, delivered)
     read = reads.comments
@@ -197,6 +197,8 @@ def _judge_review(
     found = next((r for r in read.reviews if r.id == reply.comment_id), None)
     if found is None:
         return ("skip", "comment_deleted") if read.complete else ("wait", None)
+    if found.minimized:  # hidden = removed from view (D-36, D-37): no reply beside a hidden body
+        return "skip", "comment_deleted"
     wanted = delivered.get(reply.comment_id)
     if wanted is None or body_digest(found.body) != wanted:
         return "skip", "comment_edited"
@@ -402,9 +404,16 @@ def _end_with_failures(rc: RepliesCtx, record_id: str, waited: set[str]) -> None
             "a reply may or may not have been posted; run confirm again to find out",
         )
     if "pending" in statuses:
+        reviews = any(targets_review(i) for i in waited)
+        others = any(not targets_review(i) for i in waited)
+        named = (
+            "the reviews and comments reads were" if reviews and others
+            else "the reviews read was" if reviews
+            else "the comments read was"
+        )  # fmt: skip
         raise CliError(
             "lower_failed",
-            "the comments read was incomplete; replies are left pending",
+            f"{named} incomplete; replies are left pending",
             lower={"code": "incomplete_read"},
         )
     failed = statuses.count("failed")
