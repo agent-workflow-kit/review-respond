@@ -24,10 +24,10 @@ from tests.harness import builders
 from tests.harness.plugin import World
 from tests.test_check import PR7, agent_spawn, sql, write_config  # noqa: F401  (autouse)
 from tests.test_confirm import (  # noqa: F401  (the autouse fixtures)
+    BASE,
     HUMAN,
     _no_cleanup,
     _short_wait,
-    BASE,
     arm,
     confirm,
     deliver,
@@ -62,7 +62,12 @@ def script_reviews(world: World, *reviews: dict[str, Any], complete: bool = True
 
 
 def arm_review(
-    world: World, h: Harness, *, with_comment: bool = False, body: str = RBODY, state: str = "commented"
+    world: World,
+    h: Harness,
+    *,
+    with_comment: bool = False,
+    body: str = RBODY,
+    state: str = "commented",
 ) -> str:
     """A pending record without a diff whose replies target the review (and C1 when asked)."""
     seed_review(world, R1, body, state=state)
@@ -163,8 +168,12 @@ def test_a_review_with_no_delivered_hash_is_treated_as_edited(
     world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
 ) -> None:
     rid = arm_review(world, seeded)
-    sql(world, "UPDATE comments SET delivered_sha256 = NULL, handled_sha256 = NULL, state = 'unhandled'"
-        " WHERE comment_id = ?", R1)  # fmt: skip
+    sql(
+        world,
+        "UPDATE comments SET delivered_sha256 = NULL, handled_sha256 = NULL,"
+        " state = 'unhandled' WHERE comment_id = ?",
+        R1,
+    )
     script_pr(world)
     script_reviews(world, review())
     assert confirm(capsys, rid, config, *HUMAN)[0] == 0
@@ -223,7 +232,10 @@ def test_a_failed_reviews_read_exits_12_with_every_status_unchanged(
     before = sql(world, "SELECT * FROM records"), sql(world, "SELECT * FROM record_replies")
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 12 and doc["error"]["code"] == "lower_failed"
-    assert (sql(world, "SELECT * FROM records"), sql(world, "SELECT * FROM record_replies")) == before
+    assert (
+        sql(world, "SELECT * FROM records"),
+        sql(world, "SELECT * FROM record_replies"),
+    ) == before
     assert fc(world, "pr-comment") == []
 
 

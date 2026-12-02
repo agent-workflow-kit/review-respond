@@ -781,9 +781,7 @@ def test_an_invalid_config_falls_back_to_the_base_minimum(
 ) -> None:
     # a config that does not validate gives the dependency check no usable config, so forgectl is
     # held to the base minimum only (the source key is valid now: an unknown key makes it invalid)
-    code, doc = forgectl_with(
-        world, tmp_path, capsys, "0.55.2", ON_GLOBAL + "no_such_key: 1\n"
-    )
+    code, doc = forgectl_with(world, tmp_path, capsys, "0.55.2", ON_GLOBAL + "no_such_key: 1\n")
     assert check_of(doc, "config")["code"] == "config_invalid"
     assert check_of(doc, "dependencies")["ok"] is True
     assert dep_of(doc, "forgectl")["minimum"] == "0.55.2"

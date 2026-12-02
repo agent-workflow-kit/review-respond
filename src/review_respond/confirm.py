@@ -43,11 +43,11 @@ from .commitmsg import CleanedMessage, fill_trailer, sanitize_message
 from .confirmcommit import commit_clean
 from .confirmdiff import discard_clean, rebuild
 from .confirmlive import (
+    ReplyReads,
     default_branch,
     default_branch_refusal,
     fetch_url,
     landed,
-    ReplyReads,
     open_replies,
     read_for_replies,
 )
@@ -237,7 +237,12 @@ def _run(ctx: Context, args: argparse.Namespace, store: Store, record: Record) -
     # an open reply to a review body makes a `forgectl reviews` read, which needs the release that
     # reports `minimized` whatever the config says now (a reply already delivered stays answerable)
     deps.require(
-        gateway, "forgectl", "wtctl", "agent-spawn", "pr-comment", "git",
+        gateway,
+        "forgectl",
+        "wtctl",
+        "agent-spawn",
+        "pr-comment",
+        "git",
         reviews_on=open_replies(record).reviews > 0,
     )
     creds = _credentials(ctx, gateway)
@@ -555,8 +560,10 @@ def _dry_run(
             " push the kept commit when nothing did, else return the record to pending"
         )
     elif action != "full_order":
-        plan.append("resume at the replies: read the comments or the reviews the open replies need (once),"
-            " then post the open replies")
+        plan.append(
+            "resume at the replies: read the comments or the reviews the open replies need (once),"
+            " then post the open replies"
+        )
     else:
         if _expired(record, _now(store)):
             raise _refusal_expired(record)

@@ -310,8 +310,12 @@ def seed_review(
 
 
 def build(
-    world: World, gateway: Any, seeded: Harness, config: Path,
-    *, review: tuple[str, str] | None = None,
+    world: World,
+    gateway: Any,
+    seeded: Harness,
+    config: Path,
+    *,
+    review: tuple[str, str] | None = None,
 ) -> Crashing:
     """``review=(id, body)``: the record's second reply targets that review body (instead of C2)
     and the forge shows it."""

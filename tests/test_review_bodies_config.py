@@ -14,7 +14,7 @@ from pydantic import ValidationError as ModelError
 
 from review_respond import config as config_mod
 from review_respond import prstate
-from review_respond.config import Config, ConfigError, load_config
+from review_respond.config import Config, load_config
 from review_respond.handled import CommentRecord
 from review_respond.store import MIGRATIONS, SCHEMA_VERSION, Store, migrate, open_state_dir
 
