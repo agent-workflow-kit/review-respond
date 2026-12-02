@@ -118,7 +118,8 @@ def test_plan_stage_7_statuses_are_current() -> None:
     assert status
     assert "Not Started" not in status.group(1)
     for child in ("7.1", "7.2", "7.3", "7.4", "7.5"):
-        line = next(ln for ln in stage.splitlines() if ln.startswith(f"{int(child[-1])}. **{child} "))
+        prefix = f"{child[-1]}. **{child} "
+        line = next(ln for ln in stage.splitlines() if ln.startswith(prefix))
         assert "(done, #" in line, child
     line6 = next(ln for ln in stage.splitlines() if ln.startswith("6. **7.6 "))
     assert "live runs" in line6
