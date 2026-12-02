@@ -304,6 +304,7 @@ _FILE_NAMES = {
     "interface.md",
     "macos-checklist.md",
     "plan.md",
+    "review-bodies-live.md",
 }
 _OTHER_OK = {
     "agent.timeout",
