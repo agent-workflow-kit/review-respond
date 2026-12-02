@@ -42,3 +42,12 @@ Outcome: if a submitted review body can never be minimized, the D-36 gate (the `
 ## A real round answers one review body
 
 Human-gated and billed (the agent runs for real; the setup is the README quick start). On the throwaway PR set `review_bodies.enabled: true` for its repo, submit a review with a body of one clear request and, optionally, an inline comment of the same review, wait for the settle time, then `review-respond respond <pr>` and `review-respond confirm <round id>`. Expected: the prompt (`review-respond show`) holds a `review id=... state=... commit=...` header; the agent answers the review body with one standalone general comment that names the point it answers, and no review id is ever the `--to` of an inline reply or the other way round (the 7.4 review noted this as unverified with a real agent); the reply appears as a general comment after `confirm`. Delete the PR comments afterwards. The issue stays open until this has been done.
+
+## Results
+
+| Check | Date | forgectl | pr-comment | Result |
+|---|---|---|---|---|
+| V-20 | not run | | | |
+| V-21 | not run | | | |
+| V-22 | not run | | | |
+| Real round | not run | | | |
