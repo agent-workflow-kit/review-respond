@@ -193,6 +193,59 @@ def test_with_the_source_off_no_reviews_call_is_made(rig: Rig) -> None:
     assert rig.flag() == 0
 
 
+def whoami_config(**extra: Any) -> Config:
+    """No configured account id, so the read asks `whoami` (which names the host's backend)."""
+    return Config.model_validate(
+        {
+            "hosts_to_check": [HOST],
+            "reviewers": [f"{HOST}:{REVIEWER['id']}"],
+            "review_bodies": {"enabled": True},
+            **extra,
+        }
+    )
+
+
+def test_a_host_whoami_names_gitlab_makes_no_reviews_call_and_reads_as_complete_and_empty(
+    rig: Rig,
+) -> None:
+    rig.fakes.script(
+        "forgectl", "whoami", json=builders.forgectl_whoami_hosts(HOST, backends={HOST: "gitlab"})
+    )
+    rig.fakes.script(
+        "forgectl", "comments", json=builders.forgectl_comments([], pr=rig.pr),
+        match={"positionals": {"pr": rig.pr}},
+    )  # fmt: skip
+    det = Detection(
+        rig.gateway, rig.lease, whoami_config(), log=rig.log, on_read=rig.hs.record_read
+    )
+    read = det.read_comments(rig.pr)
+    assert reviews_calls(rig.fakes) == 0
+    assert read.reviews is not None and read.reviews.complete and read.reviews.reviews == ()
+    assert rig.flag() == 1 and rig.warnings() == []  # as for a complete read that found nothing
+
+
+def test_a_host_whoami_names_github_still_reads_reviews(rig: Rig) -> None:
+    rig.fakes.script("forgectl", "whoami", json=builders.forgectl_whoami_hosts(HOST))
+    rig.fakes.script(
+        "forgectl", "comments", json=builders.forgectl_comments([], pr=rig.pr),
+        match={"positionals": {"pr": rig.pr}},
+    )  # fmt: skip
+    rig.fakes.script(
+        "forgectl", "reviews", json=builders.forgectl_reviews([rv("gh:r:R1")], pr=rig.pr),
+        match={"positionals": {"pr": rig.pr}},
+    )  # fmt: skip
+    det = Detection(
+        rig.gateway, rig.lease, whoami_config(), log=rig.log, on_read=rig.hs.record_read
+    )
+    det.read_comments(rig.pr)
+    assert reviews_calls(rig.fakes) == 1 and rig.record("gh:r:R1").kind == "review"
+
+
+def test_with_a_configured_account_the_backend_is_unknown_and_reviews_are_read(rig: Rig) -> None:
+    rig.read(rv("gh:r:R1"))  # `me.accounts` is set: whoami is not asked, so no backend is known
+    assert reviews_calls(rig.fakes) == 1 and rig.fakes.calls("forgectl", "whoami") == []
+
+
 def test_a_repo_override_turns_the_source_on_for_that_repo(rig: Rig) -> None:
     cfg = config(on=False, repos={f"{HOST}/org/repo": {"review_bodies": {"enabled": True}}})
     rig.read(rv("gh:r:R1"), config=cfg)

@@ -104,7 +104,7 @@ attention:
 
 # Review bodies (1.x) as a comment source. Config file only (no environment variable).
 # Each key is resolved separately: repos.<id>.review_bodies, else this, else the default.
-# Not released yet: enabled: true is refused with config_invalid until the source ships.
+# A reply to a review body is posted at confirm as a general comment (no thread).
 review_bodies:
   enabled: false           # read review bodies as comments
   states: [changes_requested, commented]   # review states whose body is eligible (also approved, dismissed)
