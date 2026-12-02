@@ -10,7 +10,7 @@ Version 0.x, in progress. Detection, rounds and the session safety settings work
 
 ## What it does
 
-- Finds your open PRs on the hosts you configure and reads their comments through forgectl. Only comments from reviewers you list or from accounts with write access start work; your own comments, bots and everyone else's are recorded and never shown to the agent. Review bodies are not read in 0.x (a review's inline comments are), and a PR whose head lives in a fork gets no round of any kind.
+- Finds your open PRs on the hosts you configure and reads their comments through forgectl. Only comments from reviewers you list or from accounts with write access start work; your own comments, bots and everyone else's are recorded and never shown to the agent. Review bodies (the summary text of a submitted review) are read only when you opt in ([Review bodies](#review-bodies)); a review's inline comments always are. A PR whose head lives in a fork gets no round of any kind.
 - Waits for a short quiet period, then runs one round per PR: it creates a throwaway checkout at the PR head and forks the PR's agent session into it, with the eligible comments as fenced data. The fork cannot stage, commit, push or reach the network.
 - The fork edits files and reports replies, the files it changed or deleted and a proposed commit message. The output becomes a pending confirmation with the diff computed in a clean checkout; you list it with `pending` and read it with `show`. `confirm` runs its checks; its commit, push and replies are planned.
 - `confirm` (checks implemented; commit, push and replies planned) acts only on what you saw: it rebuilds the clean checkout, refuses if the diff changed or the content hash you saw differs, commits with your identity through hardened git, pushes fast-forward only to the PR head ref and then posts the replies through pr-comment.
@@ -155,6 +155,34 @@ repos:
 - Environment overrides: the interface's [Environment variables](docs/interface.md#environment-variables) section lists the few keys `REVIEW_RESPOND_<KEY>` can set. Safety keys are config-file only.
 - An invalid config fails fast and names the key, never the value.
 
+## Review bodies
+
+A review body is the top-level text of a submitted pull request review ("please also rename X everywhere"). forgectl's `comments` does not return it, so by default review-respond never answers it. The source is off by default, because opting in changes what an agent reads, like `respond_fresh`, and it is switched on in the config file only (no environment variable; a `REVIEW_RESPOND_REVIEW_BODIES__*` variable is ignored with the warning `env_ignored`):
+
+```yaml
+review_bodies:
+  enabled: true
+  states: [changes_requested, commented]
+repos:
+  git.example.test/team/service:
+    review_bodies:
+      enabled: true
+```
+
+- `review_bodies.enabled` (default `false`) and `review_bodies.states` (default `[changes_requested, commented]`; a non-empty list from `approved`, `changes_requested`, `commented`, `dismissed`). `repos.<id>.review_bodies` overrides each key separately: the repo's value, else the global one, else the default. An approval ("LGTM") starts no round unless you add `approved`.
+- Cutoff: the first command that finds the source on for a repo sets a per-repo watermark (`review_bodies_since`); a review submitted before it is recorded as seen and never answered. Turning the source off clears the watermark and marks unanswered review bodies seen, so turning it on again never answers what was written while it was off.
+- A review body must pass the same checks as a comment (not your own, not a bot, from a listed reviewer or an account with write access). It is also skipped when it is empty, when its state is not in `states`, or when it is hidden (`minimized`).
+- Cost and versions: with the source on, every command that reads a PR's comments (`check`, `respond`, `job`) makes one more `forgectl reviews` call per PR it reads, counted in the request budget (`limits.requests_per_host`). forgectl `reviews` with `minimized` needs forgectl 0.57.0 or newer; `validate` requires it only while the source is on for some repo, and `confirm` requires it whenever a reply to a review body is open, even after you turn the source off.
+- GitLab has no review objects (a review's text there is a discussion note that `comments` already returns), so the setting changes nothing on GitLab; when `whoami` already named the host as GitLab in the same command, the `reviews` call is skipped (the budget estimate still counts it).
+- The agent sees a review body in the same fenced prompt as the comments, with its state and commit; it counts toward the prompt size limit like a comment (a very large review can push inline comments to the next round; they are listed by id in the omission notice, up to a cap, then ", and N more"). A PR whose only new text is a review gets a round (a review-only PR).
+- A reply appears as a general comment on the PR, posted through pr-comment with `threaded: false`. It does not link back to the review: the bundled skill tells the agent to name the point it answers. A review body has no thread, so there is nothing to resolve.
+- Changed or hidden before you confirm: an edited body skips its reply (`comment_edited`); a review hidden after the agent saw it (`minimized`) or deleted is skipped as `comment_deleted`, and nothing is posted beside a body the forge hid. A dismissed review still gets its reply. A reply sent before a crash can still end `skipped` if the review changed while the process was dead; it is never posted twice.
+- Replies already delivered stay answerable after you turn the source off.
+- To turn it off, set `enabled: false` (or delete the key) globally or for a repo; the next `check` or `respond` applies it.
+- Unverified: this was tested against fakes. The checks against a real GitHub (V-20 to V-22: the `reviews` read, a reply to a `gh:r:` id, whether GitHub can hide a review body) are written down in [`docs/review-bodies-live.md`](docs/review-bodies-live.md) and have not been run yet.
+
+The rules are in [Review bodies (1.x)](docs/interface.md#review-bodies-1x).
+
 ## Permission profile
 
 Every round's agent runs under a generated, deny-by-default permission profile (Claude Code mode `dontAsk`: anything not allowed is refused) and inside the sandbox. The exact contract is in [Session settings](docs/interface.md#session-settings); in short:
@@ -249,6 +277,7 @@ Schemas are in `schemas/hooks/`; the details are in [docs/interface.md](docs/int
 - This tool's design: [`docs/design.md`](docs/design.md)
 - This tool's interface: [`docs/interface.md`](docs/interface.md)
 - macOS checklist: [`docs/macos-checklist.md`](docs/macos-checklist.md)
+- Review-bodies live checks (not run): [`docs/review-bodies-live.md`](docs/review-bodies-live.md)
 
 ## License
 

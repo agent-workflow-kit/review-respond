@@ -81,9 +81,9 @@ The seed's four questions: comment detection (events and watermarks are replaced
 | V-17 | A `--porcelain` push to a real forge reports `!` lines for moved and rejected refs; `ls-remote` decides | git documentation | unverified (live test) |
 | V-18 | forgectl `compare` reports `ahead` from a pushed commit to a later head | forgectl interface | unverified (live test) |
 | V-19 | A host advertises its default branch as the symref of HEAD to `ls-remote --symref` | git documentation; spike B ran against a local bare remote | unverified (live test) |
-| V-20 | 1.x: forgectl `reviews` shape (`{id, author, state, commit_sha, submitted_at, body, minimized}`, `gh:r:` ids, no `updated_at`, pending reviews left out, GitLab always empty) | forgectl 0.57.0 pinned schema (the release that added `minimized`) and source (`github_snapshot.py`) | verified by reading; `live` (not run): a real `forgectl reviews` on a PR with a hidden review reports `minimized: true` |
-| V-21 | 1.x: `pr-comment reply --to gh:r:<id>` posts a new general comment and reports `threaded: false` | pr-comment and forgectl interfaces; forgectl `github_post.py` | unverified (live test) |
-| V-22 | 1.x: a submitted GitHub review body can be edited (new body, same id) and not deleted; whether it can be minimized (hidden) | GitHub behavior as remembered, not checked | unverified (spike on a throwaway test PR: edit, delete and minimize a review; a negative result removes the D-36 gate) |
+| V-20 | 1.x: forgectl `reviews` shape (`{id, author, state, commit_sha, submitted_at, body, minimized}`, `gh:r:` ids, no `updated_at`, pending reviews left out, GitLab always empty) | forgectl 0.57.0 pinned schema (the release that added `minimized`) and source (`github_snapshot.py`) | verified by reading; live (not run): a real `forgectl reviews` on a PR with a hidden review reports `minimized: true` ([procedure](review-bodies-live.md#v-20)) |
+| V-21 | 1.x: `pr-comment reply --to gh:r:<id>` posts a new general comment and reports `threaded: false` | pr-comment and forgectl interfaces; forgectl `github_post.py` | live (not run): a dry run and one real reply to a `gh:r:` id on a throwaway PR ([procedure](review-bodies-live.md#v-21)) |
+| V-22 | 1.x: a submitted GitHub review body can be edited (new body, same id) and not deleted; whether it can be minimized (hidden) | GitHub behavior as remembered, not checked | live (not run): a manual spike on a throwaway test PR that edits, deletes and minimizes a review; a negative result removes the D-36 gate ([procedure](review-bodies-live.md#v-22)) |
 
 Every verified item becomes a `live` or process regression test (Test strategy); every unverified item has a conservative default.
 
@@ -138,7 +138,7 @@ All subprocess and HTTP calls go through `gateway.py`; fake binaries for each si
 
 ## Non-goals for 0.x
 
-A TUI, interactive forks, fork PRs, automatic replies and pushes (a 1.x item), automatic retry of a failed round, review bodies (inline and general comments only), a dollar or per-round cost cap, macOS verification, GitLab write-access verification, and a recipe for wiring pr-watch events to `check` (the harness owns it).
+A TUI, interactive forks, fork PRs, automatic replies and pushes (a 1.x item), automatic retry of a failed round, review bodies (opt-in since 1.x), a dollar or per-round cost cap, macOS verification, GitLab write-access verification, and a recipe for wiring pr-watch events to `check` (the harness owns it).
 
 ## Deviations from the design session
 
@@ -164,7 +164,7 @@ Push (#34, `confirmpush`, `pushcreds`). Decisions: (1) `landed` reads a `forgect
 
 ## 1.x: review bodies (#46)
 
-Status: decided (design), not implemented. The normative rules are in [Review bodies (1.x)](interface.md#review-bodies-1x); the child issues are in [`plan.md`](plan.md) (Stage 7). With the source off (the default) review-respond behaves as 0.x apart from the two additive output members `kind` and `review_state` (goldens and the schema gain exactly those; every other 0.x test passes unchanged); no `forgectl reviews` call is made, except by `confirm` for a reply already delivered to a review body.
+Status: implemented (children #105 to #109); the live checks V-20 to V-22 are written down and not run ([`review-bodies-live.md`](review-bodies-live.md)). The normative rules are in [Review bodies (1.x)](interface.md#review-bodies-1x); the child issues are in [`plan.md`](plan.md) (Stage 7). With the source off (the default) review-respond behaves as 0.x apart from the two additive output members `kind` and `review_state` (goldens and the schema gain exactly those; every other 0.x test passes unchanged); no `forgectl reviews` call is made, except by `confirm` for a reply already delivered to a review body.
 
 A review body is the top-level text of a submitted pull request review (GitHub only: forgectl's `reviews` is always empty on GitLab, where a review's text is already a discussion note that `comments` returns). forgectl's `comments` does not include it, so 0.x never answers "please also rename X everywhere" written in a review's summary.
 

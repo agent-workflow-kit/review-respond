@@ -8,7 +8,7 @@ review-respond answers review comments on pull requests and merge requests that 
 
 The result is a pending confirmation. `confirm` shows you the diff, then copies only the listed files into a second, clean throwaway, commits there with your identity through hardened git, pushes fast-forward only to the PR head ref, and posts the replies through pr-comment. Every pending confirmation needs a human `confirm`; there is no automatic mode in 0.x.
 
-A PR whose head lives in a fork gets no round of any kind in 0.x. Review bodies (forgectl `reviews`) are not read in 0.x; inline and general comments are. 1.x reads them when you opt in ([Review bodies (1.x)](#review-bodies-1x)).
+A PR whose head lives in a fork gets no round of any kind in 0.x. Review bodies (forgectl `reviews`) are read only when `review_bodies.enabled` is true (the default is false); inline and general comments always are.
 
 review-respond works standalone: forgectl, agent-spawn, pr-comment, wtctl and git are required; jobsctl is optional.
 
@@ -16,7 +16,7 @@ review-respond works standalone: forgectl, agent-spawn, pr-comment, wtctl and gi
 
 | Tool | Binding | Used for | Minimum |
 |---|---|---|---|
-| forgectl | A | `prs`, `show`, `comments`, `access`, `whoami`, `compare`; `reviews` (1.x, review bodies) | 0.55.2 |
+| forgectl | A | `prs`, `show`, `comments`, `access`, `whoami`, `compare`; `reviews` (review bodies, opt-in) | 0.55.2 |
 | agent-spawn | A | `list`, `show`, `resume --fork`, `launch`, `wait`, `stop`, `teardown`; `--no-implicit-done` on `resume --fork` and `launch` | 0.34.0 |
 | pr-comment | A | `reply`, `resolve` | 0.33.0 |
 | wtctl | A | `create --throwaway`, `extract`, `locate` (for `fetch_url`), `remove`, `list`, `label add`, `show` | 0.31.0 |
@@ -218,7 +218,7 @@ There is no cursor and no `updated_at` filter: every pass reads every open PR, l
 
 A listing of exactly 1000 items (the `--limit`) is treated as `complete: false` whatever it says, since older items may have been cut: no closure is learned from it. A listed item must be open and must be authored by your account on that host (when the account id is known); otherwise the whole host fails with `bad_output`. A stored closed or merged PR that a listing names as open is stored as open again (a reopened PR).
 
-A forgectl read with `complete: false` never marks anything as deleted, and it is not a read: it only raises the stored comment count (the larger of the old and the new count); it does not reset `read_failures` and does not set `last_comments_read_at`. `read_comments` of a fork PR (`refused`, reason `ineligible`, `details.reason` `fork_pr`) or of a PR whose stored state is closed or merged (`refused`, reason `pr_closed`) is refused before any forgectl call. `not_found` for a PR means unknown, never closed: a PR counts as closed only when forgectl reports `state` `closed` or `merged`. Review bodies (forgectl `reviews`) are not read in 0.x; a review's inline comments are.
+A forgectl read with `complete: false` never marks anything as deleted, and it is not a read: it only raises the stored comment count (the larger of the old and the new count); it does not reset `read_failures` and does not set `last_comments_read_at`. `read_comments` of a fork PR (`refused`, reason `ineligible`, `details.reason` `fork_pr`) or of a PR whose stored state is closed or merged (`refused`, reason `pr_closed`) is refused before any forgectl call. `not_found` for a PR means unknown, never closed: a PR counts as closed only when forgectl reports `state` `closed` or `merged`. Review bodies (forgectl `reviews`) are read only when the source is on ([Review bodies (1.x)](#review-bodies-1x)); a review's inline comments always are.
 
 Every forgectl answer is checked against its pinned schema: each object has exactly its schema's members (a missing or an extra member fails the answer), enums, patterns, URL (`https://`), non-empty logins and RFC 3339 instants are checked (a date such as `2026-13-45T99:99:99Z` is refused), one-line text (refs, paths, logins, titles, labels) refuses control characters, C1 controls, U+2028, U+2029, U+200B, U+200E, U+200F, bidirectional controls and U+FEFF (U+200C and U+200D, the joiners, are allowed), a ref is never empty, and every text must encode as UTF-8 (a lone surrogate fails the host or the read). An answer that does not fit fails its host (a listing) or its read (comments) as `bad_output`. `whoami` naming a host twice (in `hosts`, in `errors` or in both) is `bad_output`.
 
@@ -909,7 +909,7 @@ A `live` regression test of the recipe is required, on the git floor before 1.0.
 
 ## Review bodies (1.x)
 
-Designed, not implemented (decisions D-31 to D-40 in [`design.md`](design.md#1x-review-bodies-46)). Every rule in this section applies only to a repo whose `review_bodies.enabled` is true; with it false (the default) review-respond behaves as 0.x apart from the two additive output members `kind` and `review_state` (goldens and the schema gain exactly those; every other 0.x test passes unchanged) and makes no `forgectl reviews` call in `check` or `respond`. The one exception is `confirm`, which reads reviews for an open reply to a review body, so replies already delivered stay answerable after the option is turned off. Whenever the current config has the source off for a repo, its review records are excluded from `eligible_unhandled`, `list` counts, `respond` and job selection, whatever their stored state. Rules not named here (settle, due rule, rounds, the record, confirm order, hooks, cleanup) apply to a review body as to a general comment. GitLab has no review objects (forgectl's `reviews` is always empty there; a GitLab review's text is a discussion note that `comments` already returns), so the source changes nothing on GitLab.
+Implemented in 1.x (decisions D-31 to D-40 in [`design.md`](design.md#1x-review-bodies-46)). Every rule in this section applies only to a repo whose `review_bodies.enabled` is true; with it false (the default) review-respond behaves as 0.x apart from the two additive output members `kind` and `review_state` (goldens and the schema gain exactly those; every other 0.x test passes unchanged) and makes no `forgectl reviews` call in `check` or `respond`. The one exception is `confirm`, which reads reviews for an open reply to a review body, so replies already delivered stay answerable after the option is turned off. Whenever the current config has the source off for a repo, its review records are excluded from `eligible_unhandled`, `list` counts, `respond` and job selection, whatever their stored state. Rules not named here (settle, due rule, rounds, the record, confirm order, hooks, cleanup) apply to a review body as to a general comment. GitLab has no review objects (forgectl's `reviews` is always empty there; a GitLab review's text is a discussion note that `comments` already returns), so the source changes nothing on GitLab.
 
 ### Review bodies: config
 
@@ -990,7 +990,7 @@ Linux and WSL are supported. macOS is checked by a manual checklist (the sandbox
 
 ## TUI
 
-None in 0.x. A `browse` command (`--focus`, `--result-file`) is a 1.x item and follows a feature inventory of forgectl's TUI. Automatic modes (`auto_reply`, `auto_push`), fork PRs and review bodies are 1.x items too.
+None in 0.x. A `browse` command (`--focus`, `--result-file`) is a 1.x item and follows a feature inventory of forgectl's TUI. Automatic modes (`auto_reply`, `auto_push`) and fork PRs are 1.x items too.
 
 ## Objects
 
