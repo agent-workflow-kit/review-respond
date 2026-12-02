@@ -138,7 +138,7 @@ All subprocess and HTTP calls go through `gateway.py`; fake binaries for each si
 
 ## Non-goals for 0.x
 
-A TUI, interactive forks, fork PRs, automatic replies and pushes (a 1.x item), automatic retry of a failed round, review bodies (opt-in since 1.x), a dollar or per-round cost cap, macOS verification, GitLab write-access verification, and a recipe for wiring pr-watch events to `check` (the harness owns it).
+A TUI, interactive forks, fork PRs, automatic replies and pushes (a 1.x item), automatic retry of a failed round, review bodies (opt-in since 1.x), a dollar or per-round cost cap, macOS verification, GitLab write-access verification, and a recipe for wiring pr-watch events to `check` (documentation only, [`pr-watch-recipe.md`](pr-watch-recipe.md); its live checks are not run, and the harness owns the wiring).
 
 ## Deviations from the design session
 
