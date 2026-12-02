@@ -1363,11 +1363,16 @@ def log_text(sc: Scene) -> str:
     return (sc.state / "log.jsonl").read_text()
 
 
-def script_reads_slow(sc: Scene, *, show: float = 0.0, comments: float = 0.0) -> None:
-    """The PR and comment reads, each answered after a delay (a window for a flag or a signal)."""
+def script_reads_slow(
+    sc: Scene, *, show: float = 0.0, comments: float = 0.0, show_gate: Path | None = None
+) -> None:
+    """The PR and comment reads, each answered after a delay (a window for a flag or a signal).
+
+    ``show_gate`` makes the PR read answer only once that file exists (not on a timer): the
+    test creates it after acting, so the action always lands while the read is in flight."""
     sc.fakes.script(
         "forgectl", "show", json=builders.forgectl_show(head_sha=HEAD),
-        match={"positionals": {"pr": PR7}}, sleep=show,
+        match={"positionals": {"pr": PR7}}, sleep=show, wait_for=show_gate,
     )  # fmt: skip
     sc.fakes.script(
         "forgectl", "comments",
@@ -1473,12 +1478,25 @@ def test_a_wait_that_returns_a_real_outcome_after_sigterm_is_mapped_not_discarde
 # R5 and the re-read before `start`: the stop flag wins over a queued failure and over `start`
 
 
+def flag_during_the_read(sc: Scene) -> Any:
+    """Script the reads so the PR read blocks until the flag is set, and set the flag from a
+    thread once the read is in flight. The read is released only after the flag is stored, so
+    the order (flag, then the read's answer) holds however loaded the machine is."""
+    gate = sc.world.root / "show-gate"
+    script_reads_slow(sc, show_gate=gate)
+
+    def set_flag_then_release() -> None:
+        set_flag(sc)
+        gate.touch()
+
+    return during(sc, "forgectl", "show", set_flag_then_release)
+
+
 def test_a_cancel_flag_set_during_the_read_wins_over_a_queued_failure(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     sc = make_round(world, capsys, limits={"prompt_bytes": 1024})
-    script_reads_slow(sc, show=1.0)
-    t = during(sc, "forgectl", "show", lambda: set_flag(sc))
+    t = flag_during_the_read(sc)
     assert sc.job() == 0
     t.join(timeout=30)
     row = sc.round()
@@ -1490,8 +1508,7 @@ def test_a_cancel_flag_set_during_the_read_wins_over_a_queued_failure(
 def test_a_cancel_flag_set_during_the_read_cancels_before_start_and_delivers_nothing(
     scene: Scene,
 ) -> None:
-    script_reads_slow(scene, show=1.0)
-    t = during(scene, "forgectl", "show", lambda: set_flag(scene))
+    t = flag_during_the_read(scene)
     assert scene.job() == 0
     t.join(timeout=30)
     row = scene.round()
