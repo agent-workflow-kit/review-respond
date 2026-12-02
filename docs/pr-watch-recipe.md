@@ -65,7 +65,7 @@ JQ='/absolute/path/to/jq'
 PATH='/directories/from/your/cron/block'
 export PATH
 # Export XDG_CONFIG_HOME and XDG_STATE_HOME in the env file when your cron line sets them.
-[ -x "$JQ" ] || exit 127
+[ -f "$JQ" ] && [ -x "$JQ" ] || exit 127
 pr=$("$JQ" -er '.pr | strings' 2>/dev/null) || exit 0
 case $pr in
   '' | -* | *[!A-Za-z0-9.:/#_-]*) exit 0 ;;
@@ -77,7 +77,7 @@ exec "$RR" check --quiet --pr "$pr"
 How it stays safe:
 
 - Only the PR reference reaches argv, and only after two checks: the character filter above, then review-respond's own parser, which accepts only `host/project#N` or an https PR URL and exits 2 for anything else. The reference starts with a host, never with `-`, and is passed quoted as one word. The script never builds a shell command from payload text.
-- Everything else in the payload is untrusted host text (`author.login`, paths, check names) or ids you do not need. It is never read, and it never goes to argv or the environment. A payload that is not JSON, has no `pr`, or has a `pr` that is not a string makes the script exit 0 without running anything, as does a reference longer than 2048 characters (the parser's own limit). A missing or non-executable `jq` is different: the script exits 127, so a broken install shows in pr-watch's `hook_run` log instead of passing as a quiet no-op. pr-watch discards the output, so only the exit code is logged.
+- Everything else in the payload is untrusted host text (`author.login`, paths, check names) or ids you do not need. It is never read, and it never goes to argv or the environment. A payload that is not JSON, has no `pr`, or has a `pr` that is not a string makes the script exit 0 without running anything, as does a reference longer than 2048 characters (the parser's own limit). A missing, non-executable or non-file (for example a directory) `jq` is different: the script exits 127, so a broken install shows in pr-watch's `hook_run` log instead of passing as a quiet no-op. pr-watch discards the output, so only the exit code is logged.
 - Hook exit codes are ignored by pr-watch and the script runs no write command; `check` itself changes only review-respond's own state.
 - A PR you do not own (pr-watch can watch others') is reported by `check --pr` as `refused` (`not_yours`) with exit 0; a fork PR gets no round.
 
@@ -100,8 +100,8 @@ Not run. They need a throwaway repository you own, one open PR of yours, a secon
 
 | ID | Steps | Expected |
 |---|---|---|
-| W-1 | `pr-watch watch add <pr> --owner review-respond`, `pr-watch poll`. The second account posts a comment. `pr-watch poll`. Then `review-respond export --since 10m`. | pr-watch logs a `hook_run` for `on-comment` with exit 0. review-respond's log has a `check_pass` whose `started_at` is just after that `hook_run` (a `check_pass` carries no PR; with cron not installed, only the hook can have written it); `review-respond list` shows the PR `waiting`, with no round yet. |
-| W-2 | The second account posts three comments quickly. `pr-watch poll`. | Three `hook_run` records. The `check_pass` records of the same minute may count `already_running` (a count, not tied to a PR; attributable to the hooks only because cron is not installed). No error, no second round. |
+| W-1 | `pr-watch watch add <pr> --owner review-respond`, `pr-watch poll`. The second account posts a comment. `pr-watch poll`. Then `review-respond export --since 10m`. | pr-watch logs a `hook_run` for `on-comment` with exit 0. review-respond's log has a `check_pass` whose `started_at` to `finished_at` falls inside the hook's run, ending at or before the `hook_run` time (`hook_run` is logged when the hook finishes and records its `duration_ms`; a `check_pass` carries no PR; with cron not installed, only the hook can have written it); `review-respond list` shows the PR `waiting`, with no round yet. |
+| W-2 | The second account posts three comments quickly. `pr-watch poll`. | Three `hook_run` records. The `check_pass` records of the same minute may show `already_running: true` (a per-pass boolean on each `check_pass` record, not a count and not tied to a PR; attributable to the hooks only because cron is not installed); count those records. No error, no second round. |
 | W-3 | Wait past `settle`, then `pr-watch poll` after one more comment, or run `review-respond check --pr <pr>` by hand. | A round starts for the PR (`started_round`). |
 | W-4 | Close the PR. `pr-watch poll`. | The `on-closed` hook runs; a pending record of the PR ends and `review-respond list` shows the PR closed. |
 | W-5 | Remove the token from the env file and the script's sourcing, with forgectl authenticated only by an environment variable. `pr-watch poll` after a comment. | `check --pr` fails (exit 12) and pr-watch logs the hook as run; with the variable restored (env file or `hooks.env_allow`) it works. This shows the credential rule above. |

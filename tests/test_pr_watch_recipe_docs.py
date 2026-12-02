@@ -302,6 +302,9 @@ def test_the_wake_script_exits_127_when_jq_is_missing_or_not_executable(tmp_path
     plain.chmod(0o644)
     code, calls = _run_wrapper(tmp_path / "plain", _event("github.com/o/r#7"), jq=str(plain))
     assert (code, calls) == (127, [])
+    (tmp_path / "dir").mkdir()
+    code, calls = _run_wrapper(tmp_path / "dir", _event("github.com/o/r#7"), jq=str(tmp_path))
+    assert (code, calls) == (127, [])
 
 
 @needs_tools
@@ -343,7 +346,7 @@ def test_the_script_sources_the_env_file_first_then_sets_its_own_values() -> Non
     order = [script.index(m) for m in (ENV_LINE, "\nset -eu\n", "RR='", "JQ='", "PATH='")]
     assert order == sorted(order)
     assert [m.strip() for m in re.findall(r"^\s*export\b.*$", script, re.M)] == ["export PATH"]
-    assert '[ -x "$JQ" ] || exit 127' in script
+    assert '[ -f "$JQ" ] && [ -x "$JQ" ] || exit 127' in script
     assert "2>/dev/null" in script and '"$JQ" -er' in script
     assert '[ "${#pr}" -le 2048 ] || exit 0' in script
 
