@@ -277,6 +277,7 @@ Schemas are in `schemas/hooks/`; the details are in [docs/interface.md](docs/int
 - This tool's design: [`docs/design.md`](docs/design.md)
 - This tool's interface: [`docs/interface.md`](docs/interface.md)
 - macOS checklist: [`docs/macos-checklist.md`](docs/macos-checklist.md)
+- Waking `check` from pr-watch events, a recipe (live checks not run): [`docs/pr-watch-recipe.md`](docs/pr-watch-recipe.md)
 - Review-bodies live checks (not run): [`docs/review-bodies-live.md`](docs/review-bodies-live.md)
 
 ## License

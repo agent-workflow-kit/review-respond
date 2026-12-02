@@ -32,7 +32,7 @@ The forgectl minimum rises to the release that reports `minimized` on reviews, b
 |---|---|---|
 | forgectl | review bodies are on for some repo, or `confirm` has an open reply to a review body, whatever the config says (`reviews` with `minimized`) | 0.57.0 |
 
-review-respond does not use pr-watch. Any other program (the harness, cron) may run `review-respond check` as an early trigger; `check` is idempotent.
+review-respond does not use pr-watch. Any other program (the harness, cron) may run `review-respond check` as an early trigger; `check` is idempotent. A recipe for pr-watch hooks is in [`pr-watch-recipe.md`](pr-watch-recipe.md).
 
 `validate` checks each dependency's `--version` against the Minimum column and a missing or too-old dependency fails with a message naming its install command. The exceptions (git gets plain text, an absent optional jobsctl passes, claude-session is not required when `sandbox` is `preferred` or `off`, forgectl's higher `reviews` minimum applies only when review bodies are on for some repo) are in `validate` below. claude-session is installed with `uv tool install --link-mode=copy git+https://github.com/agent-workflow-kit/claude-session` (the sandboxed `respond` kind refuses to launch otherwise); a too-old uv tool is upgraded with `uv tool install --reinstall` plus the same flags. A command that needs a dependency exits 12 with `error.code: tool_missing` or `tool_too_old` before doing anything.
 
