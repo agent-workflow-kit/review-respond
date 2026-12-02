@@ -21,6 +21,7 @@ import uuid
 import pytest
 
 from tests.harness import guard, schemas
+from tests.harness.livecreds import credential_env, version_tuple
 from tests.harness.plugin import World
 
 pytestmark = pytest.mark.live
@@ -30,6 +31,9 @@ LIVE_PR = os.environ.get(ENV_PR)
 LIVE_HIDDEN_ID = os.environ.get("REVIEW_RESPOND_LIVE_HIDDEN_REVIEW_ID")
 LIVE_REVIEW_ID = os.environ.get("REVIEW_RESPOND_LIVE_REVIEW_ID")
 LIVE_POST = os.environ.get("REVIEW_RESPOND_LIVE_POST") == "1"
+# Also read at import, for the same reason: the real tools need the host credentials, which the
+# world fixture strips. Only this allowlist (never printed) reaches the child; HOME stays private.
+LIVE_CREDENTIALS = credential_env(os.environ)
 
 
 def real_forgectl(world: World) -> tuple[str, dict[str, str]]:
@@ -46,7 +50,7 @@ def real_tool(world: World, tool: str) -> tuple[str, dict[str, str]]:
     if found is None:
         pytest.skip(f"{tool} is not installed")
     guard.deactivate()  # live tests talk to the real tool (under the world's private HOME/XDG)
-    return found, {**world.env, "PATH": path}
+    return found, {**world.env, **LIVE_CREDENTIALS, "PATH": path}
 
 
 def test_live_the_installed_forgectl_is_at_the_pinned_version_or_newer(world: World) -> None:
@@ -54,8 +58,8 @@ def test_live_the_installed_forgectl_is_at_the_pinned_version_or_newer(world: Wo
     out = subprocess.run(  # noqa: S603
         [prog, "--version"], capture_output=True, text=True, timeout=30, check=True, env=env
     ).stdout
-    found = tuple(int(p) for p in out.split()[-1].split("."))
-    assert found >= tuple(int(p) for p in schemas.pin("forgectl")["version"].split("."))
+    found = version_tuple(out)
+    assert found >= version_tuple(schemas.pin("forgectl")["version"])
 
 
 def test_live_reviews_answer_fits_the_pinned_schema_with_minimized(world: World) -> None:
@@ -88,7 +92,11 @@ def test_live_v20_a_hidden_review_reports_minimized_true(world: World) -> None:
         env=env,
     ).stdout
     reviews = {r["id"]: r for r in json.loads(out)["reviews"]}
+    assert LIVE_HIDDEN_ID in reviews, f"hidden review {LIVE_HIDDEN_ID} is not in the answer"
     assert reviews[LIVE_HIDDEN_ID]["minimized"] is True
+    if LIVE_REVIEW_ID:
+        assert LIVE_REVIEW_ID in reviews, f"visible review {LIVE_REVIEW_ID} is not in the answer"
+        assert reviews[LIVE_REVIEW_ID]["minimized"] is False
 
 
 def _reply(
@@ -123,8 +131,9 @@ def test_live_v21_a_real_reply_posts_one_general_comment_and_the_key_dedupes(
     key = f"rr-live-v21-{uuid.uuid4().hex[:12]}"
     first = _reply(world, dry_run=False, key=key)
     schemas.validate("pr-comment/cli/reply.json", first)
-    assert first["threaded"] is False
-    assert first["already_posted"] is False
-    assert len(first["ids"]) == 1  # type: ignore[arg-type]
+    posted = f"posted ids {first.get('ids')} (delete by hand)"
+    assert first["threaded"] is False, posted
+    assert first["already_posted"] is False, posted
+    assert len(first["ids"]) == 1, posted  # type: ignore[arg-type]
     second = _reply(world, dry_run=False, key=key)
-    assert second["already_posted"] is True
+    assert second["already_posted"] is True, f"{posted}; second call returned {second}"

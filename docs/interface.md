@@ -8,7 +8,7 @@ review-respond answers review comments on pull requests and merge requests that 
 
 The result is a pending confirmation. `confirm` shows you the diff, then copies only the listed files into a second, clean throwaway, commits there with your identity through hardened git, pushes fast-forward only to the PR head ref, and posts the replies through pr-comment. Every pending confirmation needs a human `confirm`; there is no automatic mode in 0.x.
 
-A PR whose head lives in a fork gets no round of any kind in 0.x. Review bodies (forgectl `reviews`) are read only when `review_bodies.enabled` is true (the default is false); inline and general comments always are. The source reads them when you opt in ([Review bodies (1.x)](#review-bodies-1x)).
+A PR whose head lives in a fork gets no round of any kind in 0.x. Review bodies (forgectl `reviews`) are read only when `review_bodies.enabled` is true (the default is false); inline and general comments always are.
 
 review-respond works standalone: forgectl, agent-spawn, pr-comment, wtctl and git are required; jobsctl is optional.
 
@@ -990,7 +990,7 @@ Linux and WSL are supported. macOS is checked by a manual checklist (the sandbox
 
 ## TUI
 
-None in 0.x. A `browse` command (`--focus`, `--result-file`) is a 1.x item and follows a feature inventory of forgectl's TUI. Automatic modes (`auto_reply`, `auto_push`), and fork PRs are 1.x items too.
+None in 0.x. A `browse` command (`--focus`, `--result-file`) is a 1.x item and follows a feature inventory of forgectl's TUI. Automatic modes (`auto_reply`, `auto_push`) and fork PRs are 1.x items too.
 
 ## Objects
 

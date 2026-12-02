@@ -1,12 +1,12 @@
 # Review bodies: live checks
 
-Status: **live (not run)**. Nothing below was observed against a real forge. The checks are written, the tests exist and skip without their variables, and they are not run in CI (`pytest` runs `-m 'not live'`). Each row of the design's [live-verification table](design.md) (V-20 to V-22) points here. They belong to issue #110 (child 7.6 of #46) and to the live trackers #5 and #42. Record a result by editing the V row to `verified` with the date and the forgectl and pr-comment versions, or open an issue for a failure; never edit the expectation to match what you saw.
+Status: **live (not run)**. Nothing below was observed against a real forge. The checks are written, the tests exist and skip without their variables, and they are not run in CI (`pytest` runs `-m 'not live'`). Each row of the design's [live-verification table](design.md) (V-20 to V-22) points here. They belong to issue #110 (child 7.6 of #46) and to the live trackers #5 and #42. The [Results](#results) table below is the single record: fill it in, and the design's V rows follow it (do not keep a second copy). Open an issue for a failure; never edit the expectation to match what you saw.
 
 ## How to run
 
 - Use a throwaway repository you own on GitHub, with one pull request that has: a submitted review with a non-empty body (V-20, V-21), and a second submitted review you will minimize by hand (V-20, V-22). Never use a PR whose text you would mind an agent reading, and never a work repository.
 - forgectl 0.57.0 or newer and pr-comment 0.33.0 or newer, installed and logged in for that host.
-- The live tests only talk to the real tools (the fake directory is removed from `PATH`) under the test's private `HOME`; export the host's token variable that forgectl reads as you normally would.
+- The live tests only talk to the real tools (the fake directory is removed from `PATH`) under the test's private `HOME`, which hides your real config files. The harness strips credentials from every test's environment, so the live tests read an explicit allowlist when the module is imported and pass only it to the real tools: `GH_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `GLAB_TOKEN`, and any `FORGECTL_*` or `PR_COMMENT_*` variable that is set. Export the token in the shell that runs pytest (for example `GH_TOKEN`); values are never printed. Authentication that needs a file in your real `HOME` does not work.
 - PR reference format: `github.com/<owner>/<repo>#<N>`; review ids are the `gh:r:<node>` ids that `forgectl reviews <pr> --json` prints.
 
 | Variable | Meaning |
@@ -26,7 +26,7 @@ forgectl `reviews` shape and `minimized`. Expected: `forgectl reviews <pr> --jso
 
 ## V-21
 
-A reply to a `gh:r:` id posts one general comment. Expected: `pr-comment reply --to gh:r:<id>` reports `threaded: false` and one id; a second call with the same dedupe key reports `already_posted: true` and posts nothing; the comment appears on the PR timeline, not inside the review, with no link back to it. Tests: `test_live_v21_a_dry_run_reply_to_a_review_id_is_not_threaded` (reads only) and `test_live_v21_a_real_reply_posts_one_general_comment_and_the_key_dedupes` (posts one comment; needs `REVIEW_RESPOND_LIVE_POST=1`). Delete the comment by hand afterwards.
+A reply to a `gh:r:` id posts one general comment. Expected: `pr-comment reply --to gh:r:<id>` reports `threaded: false` and one id; a second call with the same dedupe key reports `already_posted: true` and posts nothing; the comment appears on the PR timeline, not inside the review, with no link back to it. Tests: `test_live_v21_a_dry_run_reply_to_a_review_id_is_not_threaded` (reads only) and `test_live_v21_a_real_reply_posts_one_general_comment_and_the_key_dedupes` (posts one comment; needs `REVIEW_RESPOND_LIVE_POST=1`). Delete the comment by hand afterwards. A failure after the first post still leaves the comment; the assertion messages show the posted ids, so delete it by hand then too.
 
 ## V-22
 
