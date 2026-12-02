@@ -27,6 +27,7 @@ from tests.test_confirm import (  # noqa: F401  (the autouse fixtures)
     HUMAN,
     _no_cleanup,
     _short_wait,
+    BASE,
     arm,
     confirm,
     deliver,
@@ -162,7 +163,7 @@ def test_a_review_with_no_delivered_hash_is_treated_as_edited(
     world: World, capsys: pytest.CaptureFixture[str], config: Path, seeded: Harness
 ) -> None:
     rid = arm_review(world, seeded)
-    sql(world, "UPDATE comments SET delivered_sha256 = NULL, handled_sha256 = NULL"
+    sql(world, "UPDATE comments SET delivered_sha256 = NULL, handled_sha256 = NULL, state = 'unhandled'"
         " WHERE comment_id = ?", R1)  # fmt: skip
     script_pr(world)
     script_reviews(world, review())
@@ -250,10 +251,8 @@ def test_a_mixed_record_makes_both_reads_before_the_first_post(
     script_reply(world, rid, C1)
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 0 and doc["replies_posted"] == 2, doc
-    order = [(c.tool, c.command) for c in fc(world, "forgectl") + fc(world, "pr-comment")]
-    reads_at = [i for i, c in enumerate(world.fakes.calls()) if c.command in ("comments", "reviews")]
-    first_post = next(i for i, c in enumerate(world.fakes.calls()) if c.command == "reply")
-    assert len(reads_at) == 2 and max(reads_at) < first_post, order
+    order = [c.command for c in world.fakes.calls()[BASE[id(world)] :] if c.command != "--version"]
+    assert order[-2:] == ["reply", "reply"] and set(order[:-2]) == {"show", "comments", "reviews"}
     assert calls(world, "reviews") == 1 and calls(world, "comments") == 1
 
 
@@ -316,7 +315,7 @@ def test_a_failed_reply_is_retried_with_the_same_key(
     rid = arm_review(world, seeded)
     script_pr(world)
     script_reviews(world, review())
-    script_reply(world, rid, R1, exit=12, error={"retry": "new_key"})
+    script_reply(world, rid, R1, exit=12, error={"retry": "same_command", "landed": False})
     code, doc, _ = confirm(capsys, rid, config, *HUMAN)
     assert code == 12 and doc["error"]["code"] == "reply_failed"
     assert statuses(seeded, rid) == [("failed", "host_error", None)]

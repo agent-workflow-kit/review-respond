@@ -1487,8 +1487,8 @@ def read_pr_comments(gateway: Gateway, pr: str) -> CommentRead:
     )
 
 
-# Called from read_comments as the second read (D-34).
-# TODO(#109): called by confirm for the confirm-time read (D-39).
+# Called from read_comments as the second read (D-34) and by confirm for the confirm-time read
+# (D-39).
 def read_pr_reviews(gateway: Gateway, pr: str) -> ReviewRead:
     """``forgectl reviews`` of one PR, checked against its pinned schema (``lower_failed`` on any
     failure, ``bad_output`` for an answer with a missing or extra member). Reads only: a second

@@ -572,8 +572,6 @@ class Job:
         # Review bodies (1.x): selected only while the source is on for the repo and the PR's
         # review records are current, the same rule as the due rule and `respond`
         # (`reviewsrc.visible`); their text is the review read of this job, never a stored copy.
-        # TODO(#109): the release gate (config.REVIEW_BODIES_GATED) keeps the source unreachable
-        # until 7.5 wires replies at confirm and removes it; nothing here changes then.
         reviews_on = reviewsrc.source_on(self.cfg, self.repo)
         review_by_id: dict[str, ReadReview] = {}
         if read.reviews is not None and reviewsrc.reviews_current(

@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from . import hgit
+from .detect import CommentRead, ReviewRead, read_pr_comments, read_pr_reviews
 from .errors import CliError
 from .gateway import Gateway, GatewayError, Result
 from .hgit import HardenedGit, HardenedGitError
@@ -188,11 +189,26 @@ def landed(gateway: Gateway, record: Record, head: str) -> str | None:
     return None
 
 
+REVIEW_ID_PREFIX: Final = "gh:r:"  # a review body's id; pr-comment takes it as `reply --to`
+
+
+def targets_review(comment_id: str) -> bool:
+    """True for the id of a review body: the reads that judge it are the reviews read."""
+    return comment_id.startswith(REVIEW_ID_PREFIX)
+
+
 @dataclass(frozen=True)
 class OpenReplies:
-    """Whether the comments are read for Replies: at least one reply is not yet settled."""
+    """Which reads Replies needs: the open (not yet settled) replies, split by what they target.
+    The reviews read is made only when ``reviews`` is above zero, the comments read only when
+    ``others`` is (design D-39)."""
 
-    count: int
+    reviews: int
+    others: int
+
+    @property
+    def count(self) -> int:
+        return self.reviews + self.others
 
     @property
     def any(self) -> bool:
@@ -203,4 +219,32 @@ OPEN_REPLY_STATUSES: Final = ("pending", "failed", "unknown")
 
 
 def open_replies(record: Record) -> OpenReplies:
-    return OpenReplies(sum(1 for r in record.replies if r.status in OPEN_REPLY_STATUSES))
+    open_ids = [r.comment_id for r in record.replies if r.status in OPEN_REPLY_STATUSES]
+    reviews = sum(1 for cid in open_ids if targets_review(cid))
+    return OpenReplies(reviews, len(open_ids) - reviews)
+
+
+@dataclass(frozen=True)
+class ReplyReads:
+    """The live reads of a confirm call: ``comments`` only when a non-review reply is open,
+    ``reviews`` only when a review reply is. A read that was not needed is None."""
+
+    comments: CommentRead | None = None
+    reviews: ReviewRead | None = None
+
+
+def read_for_replies(
+    gateway: Gateway, record: Record, have: ReplyReads | None = None
+) -> ReplyReads:
+    """Every read the open replies of ``record`` need and ``have`` does not already hold, all made
+    here so that both precede the first post. A failed read raises ``lower_failed`` and nothing has
+    been written."""
+    open_ = open_replies(record)
+    held = have or ReplyReads()
+    comments = held.comments
+    if open_.others and comments is None:
+        comments = read_pr_comments(gateway, record.pr)
+    reviews = held.reviews
+    if open_.reviews and reviews is None:
+        reviews = read_pr_reviews(gateway, record.pr)
+    return ReplyReads(comments, reviews)

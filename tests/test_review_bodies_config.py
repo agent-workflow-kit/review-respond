@@ -82,7 +82,7 @@ def test_validate_passes_the_config_check_with_the_source_on(
     script_kinds(world.fakes)
     path = conf(tmp_path, f"repos:\n  {REPO}:\n    review_bodies:\n      enabled: true\n")
     _, out, _ = run(capsys, "validate", "--json", "--config", str(path))
-    assert {"name": "config", "ok": True} in json.loads(out)["checks"]
+    assert {"name": "config", "ok": True, "code": None} in json.loads(out)["checks"]
 
 
 # ---- keys, defaults and per-key resolution (D-31) -------------------------------------------
