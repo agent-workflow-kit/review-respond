@@ -43,15 +43,17 @@ from .commitmsg import CleanedMessage, fill_trailer, sanitize_message
 from .confirmcommit import commit_clean
 from .confirmdiff import discard_clean, rebuild
 from .confirmlive import (
+    ReplyReads,
     default_branch,
     default_branch_refusal,
     fetch_url,
     landed,
     open_replies,
+    read_for_replies,
 )
 from .confirmpush import PushCtx, push_new, record_pushed, resume_pushing
 from .confirmreply import RepliesCtx, check_open, run_replies
-from .detect import CommentRead, PrFacts, read_pr_comments, read_pr_facts
+from .detect import PrFacts, read_pr_facts
 from .errors import CliError
 from .gateway import Gateway
 from .gitident import resolve_identity
@@ -232,7 +234,17 @@ def _gate(ctx: Context, record: Record) -> str:
 def _run(ctx: Context, args: argparse.Namespace, store: Store, record: Record) -> Outcome:
     action = _gate(ctx, record)
     gateway = _gateway(ctx)
-    deps.require(gateway, "forgectl", "wtctl", "agent-spawn", "pr-comment", "git")
+    # an open reply to a review body makes a `forgectl reviews` read, which needs the release that
+    # reports `minimized` whatever the config says now (a reply already delivered stays answerable)
+    deps.require(
+        gateway,
+        "forgectl",
+        "wtctl",
+        "agent-spawn",
+        "pr-comment",
+        "git",
+        reviews_on=open_replies(record).reviews > 0,
+    )
     creds = _credentials(ctx, gateway)
     if ctx.dry_run:
         return _dry_run(ctx, args, store, gateway, creds, record, action)
@@ -314,7 +326,7 @@ def _locked(
         )
         _pre_push(ctx, lease, gateway, record)  # step 3
         if live.landed is not None:  # a late push of ours landed: the record is pushed
-            return _replies(ctx, store, lease, gateway, cleaner, state, record_id, live.comments)
+            return _replies(ctx, store, lease, gateway, cleaner, state, record_id, live.reads)
         if record.diff_sha256 is not None:
             settings = ctx.settings
             assert settings is not None
@@ -341,9 +353,9 @@ def _locked(
             px = _push_ctx(ctx, store, lease, gateway, creds, cleaner, state)
             current = _find(store, record_id)  # the hooks' decision ids are stored on it now
             push_new(px, current, sha=sha, clean_root=rebuilt.clean_root, url=live.url)
-            return _replies(ctx, store, lease, gateway, cleaner, state, record_id, live.comments)
+            return _replies(ctx, store, lease, gateway, cleaner, state, record_id, live.reads)
         # steps 4 to 7 are skipped: a record without a diff has nothing to commit or push
-        return _replies(ctx, store, lease, gateway, cleaner, state, record_id, live.comments)
+        return _replies(ctx, store, lease, gateway, cleaner, state, record_id, live.reads)
     except CliError as error:
         _audit_refusal(ctx, record, error)
         raise
@@ -386,7 +398,7 @@ def _resume_replies(
 
 def _replies(
     ctx: Context, store: Store, lease: Lease, gateway: Gateway, cleaner: Cleanup, state: Any,
-    record_id: str, comments: CommentRead | None,
+    record_id: str, reads: ReplyReads | None,
 ) -> Outcome:  # fmt: skip
     """Steps 8 and 9 (``confirmreply``) and the human decision record of the finished confirm."""
     settings = ctx.settings
@@ -397,7 +409,7 @@ def _replies(
         decision_ids=ctx.decision_ids, resolve_after_confirm=settings.resolve_after_confirm,
         cleaner=cleaner,
     )  # fmt: skip
-    done = run_replies(rc, record_id, comments)
+    done = run_replies(rc, record_id, reads)
     record = done.record
     inputs: dict[str, object] = {
         "pending_id": record.id, "round": record.round, "head_sha": record.head_sha,
@@ -477,7 +489,7 @@ def _refusal_expired(record: Record) -> CliError:
 class Live:
     facts: PrFacts
     landed: str | None
-    comments: CommentRead | None
+    reads: ReplyReads
     url: str | None = None  # the push target (``fetch_url``), for a record with a diff
 
 
@@ -518,14 +530,16 @@ def _live_reads(
                     "refused", "the PR head moved since the round", reason="remote_moved",
                     details={"head_sha": facts.head_sha},
                 )  # fmt: skip
-    comments: CommentRead | None = None
+    reads = ReplyReads()
     if open_replies(record).any:
-        # for Replies (#35); read before the landed transition commits, so that a failed read
-        # (lower_failed) leaves the record as it was and the next run lands it again
-        comments = read_pr_comments(gateway, record.pr)
+        # for Replies (#35); the comments read only for a non-review reply, the reviews read only
+        # for a review reply (D-39), both here, before the first post and before the landed
+        # transition commits, so that a failed read (lower_failed) leaves the record as it was and
+        # the next run lands it again
+        reads = read_for_replies(gateway, record)
     if landed_sha is not None and not dry_run and lease is not None:
         record_pushed(lease, ctx.log, record, landed_sha, from_state="pending", reason="landed")
-    return Live(facts, landed_sha, comments, url)
+    return Live(facts, landed_sha, reads, url)
 
 
 # ---- dry run ----------------------------------------------------------------------------------
@@ -546,7 +560,10 @@ def _dry_run(
             " push the kept commit when nothing did, else return the record to pending"
         )
     elif action != "full_order":
-        plan.append("resume at the replies: read the comments once, then post the open replies")
+        plan.append(
+            "resume at the replies: read the comments or the reviews the open replies need (once),"
+            " then post the open replies"
+        )
     else:
         if _expired(record, _now(store)):
             raise _refusal_expired(record)

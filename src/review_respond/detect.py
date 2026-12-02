@@ -460,12 +460,14 @@ class _Whoami:
     accounts: Mapping[str, str | None]  # host -> account id (None: the host gave none)
     credentialed: tuple[str, ...]  # hosts with a credential, in forgectl's order
     errors: Mapping[str, str]  # host -> the code forgectl reported for it
+    backends: Mapping[str, str] = field(default_factory=dict)  # host -> github | gitlab
 
 
 def _parse_whoami(result: Result) -> _Whoami:
     doc = _exact(result.json, ("hosts", "errors"), "whoami")
     hosts = _array(doc.get("hosts"), "hosts", MAX_WHOAMI_HOSTS)
     accounts: dict[str, str | None] = {}
+    backends: dict[str, str] = {}
     credentialed: list[str] = []
     for index, raw in enumerate(hosts):
         entry = _exact(
@@ -476,7 +478,7 @@ def _parse_whoami(result: Result) -> _Whoami:
         host = _match(entry.get("host"), _HOST_RE, "host")
         if host in accounts:  # a repeated host would let the later entry forge the account id
             raise _Bad("a host is listed twice")
-        _enum(entry.get("backend"), _BACKENDS, "backend")
+        backends[host] = _enum(entry.get("backend"), _BACKENDS, "backend")
         _login(entry.get("login"), "login")
         accounts[host] = _opt_match(entry.get("id"), _ACCOUNT_RE, "id")
         _login(entry.get("me"), "me")
@@ -493,7 +495,7 @@ def _parse_whoami(result: Result) -> _Whoami:
         if host in failed or host in accounts:
             raise _Bad("a host is listed twice")
         failed[host] = code
-    return _Whoami(accounts, tuple(credentialed), failed)
+    return _Whoami(accounts, tuple(credentialed), failed, backends)
 
 
 # ---- comments -----------------------------------------------------------------------------
@@ -986,6 +988,13 @@ class Detection:
             (who.accounts.get(host), None) if who.accounts.get(host) else (None, "identity_unknown")
         )
 
+    def _backend(self, host: str) -> str | None:
+        """The host's backend when `forgectl whoami` was already answered in this command and
+        listed the host; None otherwise (never asks: the answer is a by-product of the identity)."""
+        if isinstance(self._whoami, _Whoami):
+            return self._whoami.backends.get(host)
+        return None
+
     def budget(self, host: str) -> Budget:
         """The host's budget of the running pass; a read outside a host pass gets a fresh one
         each time (a spent budget never carries over to a later read)."""
@@ -1279,7 +1288,7 @@ class Detection:
                     (len(read.comments), pr),
                 )
             stored = get_pr(conn, pr)
-        reviews = self._read_reviews(row) if reviews_on else None
+        reviews = self._read_reviews(row, read.head_sha) if reviews_on else None
         verdicts, review_verdicts = self._judge(row, read, reviews, account)
         read = replace(
             read,
@@ -1310,15 +1319,18 @@ class Detection:
             )
         return account
 
-    def _read_reviews(self, pr: StoredPr) -> ReviewRead | None:
+    def _read_reviews(self, pr: StoredPr, head_sha: str) -> ReviewRead | None:
         """The second read (D-34): independent of the comment read. A failure of any kind (forgectl
         failed, bad output, could not run) logs `reviews_read_failed` and returns None: the review
         records stay as they are and the comment read stands.
 
-        TODO(#109): the PR's backend (github or gitlab, from the listing) is not stored, so a
-        GitLab PR makes a reviews read that is always empty (+1 budget, a warning per pass when it
-        fails); store it and skip the read and its cost for a non-GitHub host before the
-        enabled:true refusal is lifted."""
+        A host `forgectl whoami` named `gitlab` has no review objects (D-31): its reads would be
+        always empty, so no call is made (no +1 request, no `reviews_read_failed` noise) and the
+        answer is the complete, empty read they would give. The backend is not stored: it is known
+        only when `whoami` was asked in this command (no configured account id for the host, or
+        no `hosts_to_check`); otherwise the read is made, as before."""
+        if self._backend(pr.host) == "gitlab":
+            return ReviewRead(pr=pr.pr, head_sha=head_sha, complete=True, reviews=())
         try:
             return read_pr_reviews(self.gateway, pr.pr)
         except CliError as error:
@@ -1487,8 +1499,8 @@ def read_pr_comments(gateway: Gateway, pr: str) -> CommentRead:
     )
 
 
-# Called from read_comments as the second read (D-34).
-# TODO(#109): called by confirm for the confirm-time read (D-39).
+# Called from read_comments as the second read (D-34) and by confirm for the confirm-time read
+# (D-39).
 def read_pr_reviews(gateway: Gateway, pr: str) -> ReviewRead:
     """``forgectl reviews`` of one PR, checked against its pinned schema (``lower_failed`` on any
     failure, ``bad_output`` for an answer with a missing or extra member). Reads only: a second

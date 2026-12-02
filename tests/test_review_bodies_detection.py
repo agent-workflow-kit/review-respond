@@ -1,7 +1,6 @@
 """Review bodies, child 7.3 (#107): detection (the second read), eligibility, the handled set, the
 per-repo watermark, the off-switch and the exclusions (docs/interface.md: Review bodies: detection,
-eligibility, handled set; design D-32 to D-37, D-40). The release gate is opened by the test-only
-fixture."""
+eligibility, handled set; design D-32 to D-37, D-40)."""
 
 from __future__ import annotations
 
@@ -34,11 +33,6 @@ from tests.test_detect import ACCOUNTS, insert_pr
 BEFORE = "2026-01-01T11:00:00Z"  # before the fake clock's start (the watermark)
 AFTER = "2026-01-01T13:00:00Z"
 ALICE = {"login": "alice", "id": "acct-alice", "is_bot": False}
-
-
-@pytest.fixture(autouse=True)
-def _released(review_bodies_released: None) -> None:
-    """Every test of this file runs with the source released (the 7.1 gate's test override)."""
 
 
 @pytest.fixture
@@ -197,6 +191,59 @@ def test_with_the_source_off_no_reviews_call_is_made(rig: Rig) -> None:
     assert reviews_calls(rig.fakes) == 0
     assert read_records(rig.store.conn, rig.pr) == []
     assert rig.flag() == 0
+
+
+def whoami_config(**extra: Any) -> Config:
+    """No configured account id, so the read asks `whoami` (which names the host's backend)."""
+    return Config.model_validate(
+        {
+            "hosts_to_check": [HOST],
+            "reviewers": [f"{HOST}:{REVIEWER['id']}"],
+            "review_bodies": {"enabled": True},
+            **extra,
+        }
+    )
+
+
+def test_a_host_whoami_names_gitlab_makes_no_reviews_call_and_reads_as_complete_and_empty(
+    rig: Rig,
+) -> None:
+    rig.fakes.script(
+        "forgectl", "whoami", json=builders.forgectl_whoami_hosts(HOST, backends={HOST: "gitlab"})
+    )
+    rig.fakes.script(
+        "forgectl", "comments", json=builders.forgectl_comments([], pr=rig.pr),
+        match={"positionals": {"pr": rig.pr}},
+    )  # fmt: skip
+    det = Detection(
+        rig.gateway, rig.lease, whoami_config(), log=rig.log, on_read=rig.hs.record_read
+    )
+    read = det.read_comments(rig.pr)
+    assert reviews_calls(rig.fakes) == 0
+    assert read.reviews is not None and read.reviews.complete and read.reviews.reviews == ()
+    assert rig.flag() == 1 and rig.warnings() == []  # as for a complete read that found nothing
+
+
+def test_a_host_whoami_names_github_still_reads_reviews(rig: Rig) -> None:
+    rig.fakes.script("forgectl", "whoami", json=builders.forgectl_whoami_hosts(HOST))
+    rig.fakes.script(
+        "forgectl", "comments", json=builders.forgectl_comments([], pr=rig.pr),
+        match={"positionals": {"pr": rig.pr}},
+    )  # fmt: skip
+    rig.fakes.script(
+        "forgectl", "reviews", json=builders.forgectl_reviews([rv("gh:r:R1")], pr=rig.pr),
+        match={"positionals": {"pr": rig.pr}},
+    )  # fmt: skip
+    det = Detection(
+        rig.gateway, rig.lease, whoami_config(), log=rig.log, on_read=rig.hs.record_read
+    )
+    det.read_comments(rig.pr)
+    assert reviews_calls(rig.fakes) == 1 and rig.record("gh:r:R1").kind == "review"
+
+
+def test_with_a_configured_account_the_backend_is_unknown_and_reviews_are_read(rig: Rig) -> None:
+    rig.read(rv("gh:r:R1"))  # `me.accounts` is set: whoami is not asked, so no backend is known
+    assert reviews_calls(rig.fakes) == 1 and rig.fakes.calls("forgectl", "whoami") == []
 
 
 def test_a_repo_override_turns_the_source_on_for_that_repo(rig: Rig) -> None:

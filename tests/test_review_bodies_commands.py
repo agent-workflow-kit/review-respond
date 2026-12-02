@@ -1,7 +1,6 @@
 """Review bodies, child 7.3 (#107), in the commands: `list` counts, `check`, `respond`,
 `respond --dry-run`, the hook `comment_count`, the pending record's review replies and the job's
-selection (docs/interface.md: Review bodies: output; design D-40). The release gate is opened by
-the test-only fixture."""
+selection (docs/interface.md: Review bodies: output; design D-40)."""
 
 # ruff: noqa: F811
 from __future__ import annotations
@@ -18,7 +17,7 @@ from review_respond.detect import CommentRead, ReadReview, ReviewRead, get_pr
 from review_respond.eligibility import ELIGIBLE
 from tests.harness import builders
 from tests.harness.agents import original, show_doc
-from tests.harness.builders import pr_item
+from tests.harness.builders import HOST, pr_item
 from tests.harness.plugin import World
 from tests.test_check import (
     AGENT,
@@ -41,11 +40,6 @@ from tests.test_rounds import C1, Env, env, store  # noqa: F401 - fixtures
 LATER = "2999-01-01T00:00:00Z"
 R1 = "gh:r:R1"
 R2 = "gh:r:R2"
-
-
-@pytest.fixture(autouse=True)
-def _released(review_bodies_released: None) -> None:
-    """Every test of this file runs with the source released (the 7.1 gate's test override)."""
 
 
 def cfg(world: World, *, on: bool = True, **extra: Any) -> Path:
@@ -81,7 +75,7 @@ def checked(
     if source:
         script_reviews(world, *reviews)
     code, doc, _ = run(capsys, "check", config=config)
-    assert code == 0
+    assert code == 0, doc
     return doc
 
 
@@ -139,6 +133,35 @@ def test_a_pass_with_the_source_on_reads_reviews_and_without_it_does_not(
     assert world.fakes.calls("forgectl", "reviews") == []
     checked(world, capsys, cfg(world), [])
     assert len(world.fakes.calls("forgectl", "reviews")) == 1
+
+
+def whoami_cfg(world: World) -> Path:
+    """The source on, no configured account id: `check` asks `whoami`, which names the backend."""
+    config = cfg(world)
+    doc = json.loads(config.read_text())
+    del doc["me"]
+    config.write_text(json.dumps(doc))
+    return config
+
+
+def test_a_check_on_a_gitlab_host_makes_no_reviews_call_and_marks_stored_reviews_deleted(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = whoami_cfg(world)
+    world.fakes.script(
+        "forgectl", "whoami", json=builders.forgectl_whoami_hosts(HOST, ids={HOST: "acct-me"})
+    )
+    checked(world, capsys, config, [review(R1)], one_comment())
+    assert len(world.fakes.calls("forgectl", "reviews")) == 1  # a github host: the read is made
+    assert sql(world, "SELECT state FROM comments WHERE comment_id = ?", R1) == [("unhandled",)]
+    world.fakes.script(
+        "forgectl", "whoami",
+        json=builders.forgectl_whoami_hosts(HOST, ids={HOST: "acct-me"}, backends={HOST: "gitlab"}),
+    )  # fmt: skip
+    checked(world, capsys, config, [], one_comment(), source=False)
+    assert len(world.fakes.calls("forgectl", "reviews")) == 1  # no new call
+    # the synthetic read is complete and empty, so a stored review record is marked deleted
+    assert sql(world, "SELECT state FROM comments WHERE comment_id = ?", R1) == [("deleted",)]
 
 
 def test_check_starts_a_round_for_a_pr_whose_only_work_is_a_review_body(

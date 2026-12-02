@@ -294,15 +294,17 @@ def forgectl_whoami_hosts(
     ids: dict[str, str | None] | None = None,
     token_source: dict[str, str] | None = None,
     errors: list[dict[str, Any]] | None = None,
+    backends: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """`forgectl whoami` for several hosts; `token_source` maps a host to `none` and so on."""
+    """`forgectl whoami` for several hosts; `token_source` maps a host to `none` and so on,
+    `backends` a host to `gitlab` (the default is `github`)."""
     entries = []
     for host in hosts:
         account = (ids or {}).get(host, f"acct-me-{host.split('.')[0]}")
         entries.append(
             {
                 "host": host,
-                "backend": "github",
+                "backend": (backends or {}).get(host, "github"),
                 "login": "me-user",
                 "id": account,
                 "me": "me-user",

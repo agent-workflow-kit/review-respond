@@ -450,10 +450,6 @@ class Limits(_Model):
 
 REVIEW_STATES: Final = ("approved", "changes_requested", "commented", "dismissed")
 DEFAULT_REVIEW_STATES: Final = ("changes_requested", "commented")
-# Release gate (#105): until the last review-bodies child (#109, 7.5) lands, the source is
-# refused so no interim release carries a key that silently does nothing. Tests of the source
-# open it with the `review_bodies_released` fixture; 7.5 removes this constant and `_gate`.
-REVIEW_BODIES_GATED: bool = True  # TODO(#109): remove with the gate when the source is wired
 
 ReviewState = Literal["approved", "changes_requested", "commented", "dismissed"]
 
@@ -777,32 +773,11 @@ def _message(error: Mapping[str, Any], key: str) -> str:
     return str(error["msg"]).removeprefix("Value error, ")
 
 
-def _gate(config: Config, source: str) -> None:
-    """The release gate: ``enabled: true`` (global or per repo) is refused while it is set.
-    Each file is judged alone, so a file that turns it on is refused even if a later one turns
-    it off again."""
-    if not REVIEW_BODIES_GATED:
-        return
-    keys = ["review_bodies.enabled"] if config.review_bodies.enabled else []
-    keys += [
-        f"repos.{_esc(repo)}.review_bodies.enabled"
-        for repo, entry in config.repos.items()
-        if entry.review_bodies.enabled
-    ]
-    if keys:
-        raise ConfigError(
-            source, keys[0], "true is not released yet; review bodies cannot be enabled",
-            tuple(f"{k}: true is not released yet" for k in keys[1:]),
-        )  # fmt: skip
-
-
 def _validate(
     document: dict[str, Any], source: str, env_origin: Mapping[str, str] | None = None
 ) -> Config:
     try:
-        config = Config.model_validate(document)
-        _gate(config, source)
-        return config
+        return Config.model_validate(document)
     except ValidationError as exc:
         errors = exc.errors(include_input=False, include_url=False, include_context=False)
     problems: list[tuple[str, str, str]] = []  # (source, key, message)

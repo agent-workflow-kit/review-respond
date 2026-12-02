@@ -17,7 +17,10 @@ keeps it safe:
   ``already_posted``; a crash before it leaves the old status and nothing was sent.
 - After an ``unknown`` answer no further reply is sent in that call.
 - Replies are allowed on a closed PR (the state table): a record in ``pushed`` runs no ``forgectl
-  show``; only the comments are read, once per call, and only when a reply is open.
+  show``; only the reads the open replies need are made, once per call: the comments for a reply to
+  a comment, the reviews for a reply to a review body (``gh:r:``), both before the first post.
+- A reply to a review body is judged by the reviews read alone (deleted, edited; never its state)
+  and is a general comment: no thread is judged or resolved for it.
 
 Judgment calls (conservative readings):
 
@@ -42,7 +45,8 @@ from typing import Any, Final
 from . import outbox
 from .artifact import MAX_BODY_CHARS, reply_problem
 from .audit import AuditLog
-from .detect import CommentRead, read_pr_comments
+from .confirmlive import ReplyReads, read_for_replies, targets_review
+from .detect import CommentRead, ReviewRead, read_pr_comments
 from .errors import FATAL_CODES, CliError
 from .gateway import Gateway, GatewayError, Result
 from .handled import body_digest
@@ -163,15 +167,38 @@ def _delivered(conn: sqlite3.Connection, pr: str) -> dict[str, str]:
 
 
 def _judge(
-    reply: ReplyRow, read: CommentRead, resolved: dict[str, bool], delivered: dict[str, str]
+    reply: ReplyRow, reads: ReplyReads, resolved: dict[str, bool], delivered: dict[str, str]
 ) -> tuple[str, Any]:  # fmt: skip
     """The interface's skip rule, in its order: ``("skip", reason)``, ``("wait", None)`` (the read
-    was incomplete) or ``("post", comment)``."""
+    was incomplete) or ``("post", comment)``. A review id is judged by the reviews read alone:
+    it has no thread, so ``thread_resolved`` never applies, and its state (a dismissal) never
+    skips (design D-37, D-39); a minimized review is hidden, so it is ``comment_deleted``."""
+    if targets_review(reply.comment_id):
+        return _judge_review(reply, reads.reviews, delivered)
+    read = reads.comments
+    if read is None:  # the caller reads what the open replies need; never judge without it
+        raise CliError("internal", "a reply is judged without the comments read")
     if reply.thread_id and resolved.get(reply.thread_id, False):  # '' or None: no thread
         return "skip", "thread_resolved"
     found = next((c for c in read.comments if c.id == reply.comment_id), None)
     if found is None:
         return ("skip", "comment_deleted") if read.complete else ("wait", None)
+    wanted = delivered.get(reply.comment_id)
+    if wanted is None or body_digest(found.body) != wanted:
+        return "skip", "comment_edited"
+    return "post", found
+
+
+def _judge_review(
+    reply: ReplyRow, read: ReviewRead | None, delivered: dict[str, str]
+) -> tuple[str, Any]:  # fmt: skip
+    if read is None:
+        raise CliError("internal", "a review reply is judged without the reviews read")
+    found = next((r for r in read.reviews if r.id == reply.comment_id), None)
+    if found is None:
+        return ("skip", "comment_deleted") if read.complete else ("wait", None)
+    if found.minimized:  # hidden = removed from view (D-36, D-37): no reply beside a hidden body
+        return "skip", "comment_deleted"
     wanted = delivered.get(reply.comment_id)
     if wanted is None or body_digest(found.body) != wanted:
         return "skip", "comment_edited"
@@ -337,11 +364,11 @@ def check_open(record: Record, bodies: tuple[str, ...]) -> None:
             raise CliError("state_unsafe", "a stored reply is too large once sanitized")
 
 
-def _loop(rc: RepliesCtx, record: Record, bodies: tuple[str, ...], read: CommentRead) -> set[str]:
+def _loop(rc: RepliesCtx, record: Record, bodies: tuple[str, ...], reads: ReplyReads) -> set[str]:
     """Posts what may be posted. Returns the comment ids that got the ``wait`` verdict this call."""
     waited: set[str] = set()
     resolved: dict[str, bool] = {}
-    for c in read.comments:
+    for c in reads.comments.comments if reads.comments is not None else ():
         if not c.thread_id:  # '' or None: no thread to be resolved
             continue
         resolved[c.thread_id] = resolved.get(c.thread_id, False) or c.thread_resolved
@@ -349,7 +376,7 @@ def _loop(rc: RepliesCtx, record: Record, bodies: tuple[str, ...], read: Comment
     for index, reply in enumerate(record.replies):
         if reply.status not in OPEN_STATUSES:
             continue
-        verdict, found = _judge(reply, read, resolved, delivered)
+        verdict, found = _judge(reply, reads, resolved, delivered)
         if verdict == "wait":
             waited.add(reply.comment_id)
             continue
@@ -377,9 +404,16 @@ def _end_with_failures(rc: RepliesCtx, record_id: str, waited: set[str]) -> None
             "a reply may or may not have been posted; run confirm again to find out",
         )
     if "pending" in statuses:
+        reviews = any(targets_review(i) for i in waited)
+        others = any(not targets_review(i) for i in waited)
+        named = (
+            "the reviews and comments reads were" if reviews and others
+            else "the reviews read was" if reviews
+            else "the comments read was"
+        )  # fmt: skip
         raise CliError(
             "lower_failed",
-            "the comments read was incomplete; replies are left pending",
+            f"{named} incomplete; replies are left pending",
             lower={"code": "incomplete_read"},
         )
     failed = statuses.count("failed")
@@ -402,7 +436,11 @@ def _end_with_failures(rc: RepliesCtx, record_id: str, waited: set[str]) -> None
 
 def _resolve_threads(rc: RepliesCtx, record: Record, read: CommentRead | None) -> int:
     """The optional ``pr-comment resolve``; any failure is the warning ``resolve_failed``."""
-    wanted = [r for r in record.replies if r.status == "posted" and r.threaded is not False]
+    wanted = [
+        r
+        for r in record.replies
+        if r.status == "posted" and r.threaded is not False and not targets_review(r.comment_id)
+    ]  # a reply to a review body is a general comment: no thread to resolve
     if not wanted:
         return 0
     try:
@@ -481,9 +519,11 @@ def _finish(rc: RepliesCtx, record_id: str) -> Record:
 # ---- entry ------------------------------------------------------------------------------------
 
 
-def run_replies(rc: RepliesCtx, record_id: str, comments: CommentRead | None) -> Finished:
+def run_replies(rc: RepliesCtx, record_id: str, reads: ReplyReads | None) -> Finished:
     """Steps 8 and 9 for a record that is ``pending`` without a diff or ``pushed`` (however it got
-    there). ``comments`` is the read of step 2, when a reply was open then; it is the only read of
+    there). ``reads`` is what step 2 read, when a reply was open then (the comments for a
+    non-review reply, the reviews for a review reply); whatever the open replies still need is
+    read here, all of it before the first post, and nothing else is: the reads are the only ones of
     the call. Raises ``outcome_unknown``, ``lower_failed`` or ``reply_failed`` (exit 12) when a
     reply is not settled; the record then stays ``pushed``."""
     record = _fresh(rc, record_id)
@@ -493,15 +533,14 @@ def run_replies(rc: RepliesCtx, record_id: str, comments: CommentRead | None) ->
     if record.state != "pushed":
         raise CliError("internal", f"confirm reached the replies with a {record.state} record")
     text = read_text(rc.state, record)  # every stored file against its hash (state_unsafe)
-    read = comments
+    held = reads or ReplyReads()
     if any(r.status in OPEN_STATUSES for r in record.replies):
         check_open(record, text.replies)
-        if read is None:
-            read = read_pr_comments(rc.gateway, record.pr)
-        waited = _loop(rc, record, text.replies, read)
+        held = read_for_replies(rc.gateway, record, held)
+        waited = _loop(rc, record, text.replies, held)
         _end_with_failures(rc, record_id, waited)
         record = _fresh(rc, record_id)
     resolved = 0
     if rc.resolve_after_confirm:
-        resolved = _resolve_threads(rc, record, read)
+        resolved = _resolve_threads(rc, record, held.comments)
     return Finished(_finish(rc, record_id), resolved)

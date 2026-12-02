@@ -1,6 +1,5 @@
 """Review bodies in the job (1.x, child 7.4 of #46): selection, the prompt file and the consistency
-of job, `respond` and the due rule (docs/interface.md: Review bodies: prompt; design D-34, D-38).
-The release gate is opened by the test-only fixture."""
+of job, `respond` and the due rule (docs/interface.md: Review bodies: prompt; design D-34, D-38)."""
 
 # ruff: noqa: F811
 from __future__ import annotations
@@ -27,11 +26,6 @@ from tests.test_job import (  # noqa: F401 - fixtures
 from tests.test_review_bodies_commands import LATER, R1, review
 
 HEAD = "a" * 40
-
-
-@pytest.fixture(autouse=True)
-def _released(review_bodies_released: None) -> None:
-    """Every test of this file runs with the source released (the 7.1 gate's test override)."""
 
 
 def inline(cid: str = "gh:rc:c1", body: str = "Please rename this.", rid: str | None = R1):

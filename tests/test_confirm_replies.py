@@ -590,7 +590,8 @@ def test_confirm_requires_pr_comment_among_the_siblings(
     rid = arm(world, seeded, diff=False)
     wanted: list[tuple[str, ...]] = []
 
-    def record_require(gateway: Any, *tools: str) -> None:
+    def record_require(gateway: Any, *tools: str, reviews_on: bool = False) -> None:
+        assert reviews_on is False  # a record with only comment replies needs the base minimum
         wanted.append(tools)
         raise CliError("tool_missing", "stop here")
 
